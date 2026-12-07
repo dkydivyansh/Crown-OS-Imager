@@ -148,14 +148,14 @@ const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
 const ROOT_CLASS =
   'relative box-border flex h-full w-[min(100%,var(--stepper-width))] max-w-full min-w-0 rounded-[var(--stepper-radius)] text-[color:var(--stepper-ink)] [-webkit-tap-highlight-color:transparent] [--stepper-tile-radius:max(8px,calc(var(--stepper-well-radius)-4px))] [--stepper-well-radius:max(14px,calc(var(--stepper-radius)-8px))]';
 const FRAMED_CLASS =
-  '[--stepper-bleed:20px] [--stepper-inset:12px] [--stepper-pad:8px] p-[var(--stepper-pad)] [background:var(--stepper-frame)] [box-shadow:var(--stepper-frame-shadow)] backdrop-blur-[20px] backdrop-saturate-[1.6]';
+  '[--stepper-bleed:20px] [--stepper-inset:12px] [--stepper-pad:8px] p-[var(--stepper-pad)] [background:var(--stepper-frame)] [box-shadow:var(--stepper-frame-shadow)]';
 const BARE_CLASS = '[--stepper-bleed:8px] [--stepper-inset:0px] [--stepper-pad:0px]';
 const RIM_CLASS =
   'pointer-events-none absolute inset-0 z-[2] rounded-[inherit] [box-shadow:inset_0_0_0_1px_var(--stepper-frame-edge),inset_0_1px_0_var(--stepper-frame-highlight)]';
 const TRACK_CLASS =
-  'relative flex w-full gap-1.5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-1.5 backdrop-blur-md';
+  'relative flex w-full gap-1.5 rounded-2xl border border-white/[0.08] bg-zinc-950/75 p-1.5';
 const GLIDER_CLASS =
-  'pointer-events-none absolute top-0 left-0 rounded-xl opacity-0 border border-white/30 bg-white/[0.09] backdrop-blur-md';
+  'pointer-events-none absolute top-0 left-0 rounded-xl opacity-0 border border-white/30 bg-white/[0.09]';
 const SEGMENT_CLASS = `relative box-border flex min-w-0 cursor-pointer rounded-[var(--stepper-tile-radius)] border-none bg-transparent font-[inherit] ${MUTED} [transition:background-color_0.2s_ease] disabled:cursor-default [@media(hover:hover)]:[&:not(:disabled):hover]:[background:var(--stepper-hover-fill)] ${FOCUS}`;
 const SEGMENT_ROW = 'h-11 flex-1 items-center justify-center gap-2.5 px-4 whitespace-nowrap';
 const SEGMENT_RAIL = 'h-auto flex-none items-start justify-start gap-2.5 p-2.5';
@@ -174,10 +174,10 @@ const BAR_FILL_CLASS =
 const VIEWPORT_CLASS = 'relative -my-1.5 mx-[calc(var(--stepper-bleed)*-1)] overflow-hidden';
 const PANE_CLASS = 'box-border px-[var(--stepper-bleed)] py-1.5 outline-none';
 const LEAVING_CLASS = 'pointer-events-none absolute top-0 right-0 left-0';
-const BUTTON_CLASS = `inline-flex h-10 flex-none cursor-pointer items-center gap-2 rounded-2xl border px-4 font-[inherit] text-[13px] leading-none font-medium backdrop-blur-md [transition:background-color_0.18s_ease,border-color_0.18s_ease,transform_0.15s_ease,opacity_0.18s_ease] disabled:cursor-not-allowed disabled:opacity-40 active:enabled:[transform:scale(0.97)] active:enabled:duration-0 ${FOCUS}`;
-const BACK_CLASS = `pl-3.5 ${INK} border-white/[0.08] bg-white/[0.025] hover:enabled:border-white/20 hover:enabled:bg-white/[0.07] data-[hidden]:invisible data-[hidden]:opacity-0 data-[hidden]:[transition:opacity_0.2s_ease,visibility_0s_0.2s]`;
+const BUTTON_CLASS = `inline-flex h-10 flex-none cursor-pointer items-center gap-2 rounded-2xl border px-4 font-[inherit] text-[13px] leading-none font-medium [transition:background-color_0.18s_ease,border-color_0.18s_ease,transform_0.15s_ease,opacity_0.18s_ease] disabled:cursor-not-allowed disabled:opacity-40 active:enabled:[transform:scale(0.97)] active:enabled:duration-0 ${FOCUS}`;
+const BACK_CLASS = `pl-3.5 ${INK} border-white/[0.08] bg-zinc-950/70 hover:enabled:border-white/20 hover:enabled:bg-white/[0.08] data-[hidden]:invisible data-[hidden]:opacity-0 data-[hidden]:[transition:opacity_0.2s_ease,visibility_0s_0.2s]`;
 const NEXT_CLASS =
-  'ml-auto pr-3.5 text-white border-white/35 bg-white/[0.09] hover:enabled:border-white/50 hover:enabled:bg-white/[0.14]';
+  'ml-auto pr-3.5 text-white border-white/35 bg-white/[0.12] hover:enabled:border-white/50 hover:enabled:bg-white/[0.17]';
 
 function Check() {
   const ref = useRef<HTMLSpanElement>(null);
@@ -554,7 +554,7 @@ export default function Stepper({
         } as CSSProperties
       }
     >
-      <div className="flex w-full flex-1 flex-col justify-center px-[var(--stepper-inset)] pt-2">
+      <div className="flex min-h-0 w-full flex-1 flex-col justify-center px-[var(--stepper-inset)] pt-2">
         <div ref={viewportRef} className={`${VIEWPORT_CLASS} ${contentClassName}`.trim()} aria-live="polite">
           {view.previous !== null && (
             <div key={view.id - 1} ref={leavingRef} className={`${PANE_CLASS} ${LEAVING_CLASS}`} aria-hidden="true">

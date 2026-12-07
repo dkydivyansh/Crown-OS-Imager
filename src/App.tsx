@@ -50,7 +50,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="relative flex h-screen w-screen flex-col items-center justify-center overflow-hidden bg-black text-zinc-100 select-none">
+    <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-black text-zinc-100 select-none">
       <div className="pointer-events-none absolute inset-0 z-0">
         <Heatwave
           colors={HEATWAVE_COLORS}
@@ -63,14 +63,12 @@ export default function App() {
           haze={0.45}
           heat={1.1}
           speed={1}
-          mouseInteraction={true}
-          clickWave={true}
         />
         <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-black/25 to-transparent" />
       </div>
 
       {step === 1 && (
-        <div className="absolute top-5 right-6 z-20 inline-flex items-center gap-3 rounded-full border border-white/[0.1] bg-black/35 px-3.5 py-1.5 backdrop-blur-xl">
+        <div className="absolute top-5 right-6 z-20 inline-flex items-center gap-3 rounded-full border border-white/[0.1] bg-black/65 px-3.5 py-1.5">
           <span className="font-mono text-xs text-zinc-200/90">v{pkg.version}</span>
           <span className="h-3 w-px bg-white/15" aria-hidden="true" />
           <a
