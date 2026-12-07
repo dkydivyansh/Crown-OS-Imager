@@ -55,7 +55,7 @@ export function StartScreen({ onStart }: StartScreenProps) {
       <button
         type="button"
         onClick={onStart}
-        className="mt-9 inline-flex items-center gap-2.5 rounded-2xl border border-white/25 bg-white/[0.1] px-6 py-3 text-sm font-semibold text-white backdrop-blur-xl transition-all hover:border-white/45 hover:bg-white/[0.16] active:scale-[0.98] cursor-pointer"
+        className="mt-9 inline-flex items-center gap-2.5 rounded-2xl border border-white/25 bg-white/[0.12] px-6 py-3 text-sm font-semibold text-white transition-colors hover:border-white/45 hover:bg-white/[0.18] active:scale-[0.98] cursor-pointer"
       >
         <span>Create Flash Drive</span>
         <ArrowRight className="h-4 w-4" />

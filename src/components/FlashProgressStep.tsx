@@ -185,9 +185,9 @@ export function FlashProgressStep({
         </div>
       </div>
 
-      <div className="mt-4 h-2 w-full overflow-hidden rounded-full border border-white/[0.1] bg-black/35 backdrop-blur-md">
+      <div className="mt-4 h-2 w-full overflow-hidden rounded-full border border-white/[0.1] bg-zinc-950/75">
         <div
-          className={`h-full rounded-full transition-all duration-300 ease-out ${
+          className={`h-full rounded-full transition-[width] duration-300 ease-out ${
             isCancelled ? 'bg-red-500' : 'bg-white'
           }`}
           style={{ width: `${progress}%` }}
@@ -213,19 +213,19 @@ export function FlashProgressStep({
           return (
             <div
               key={step.id}
-              className={`flex items-center justify-between gap-4 rounded-2xl border px-5 py-3.5 backdrop-blur-xl backdrop-saturate-150 transition-all duration-300 ${
+              className={`flex items-center justify-between gap-4 rounded-2xl border px-5 py-3.5 transition-colors duration-200 ${
                 done
-                  ? 'border-white/25 bg-black/35'
+                  ? 'border-white/25 bg-zinc-950/70'
                   : aborted
-                    ? 'border-red-500/35 bg-red-950/25'
+                    ? 'border-red-500/35 bg-red-950/35'
                     : active
-                      ? 'border-white/45 bg-black/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
-                      : 'border-white/[0.08] bg-black/25 opacity-55'
+                      ? 'border-white/45 bg-zinc-950/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                      : 'border-white/[0.08] bg-zinc-950/55 opacity-55'
               }`}
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-all duration-300 ${
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors duration-200 ${
                     done
                       ? 'border-white bg-white text-black'
                       : aborted

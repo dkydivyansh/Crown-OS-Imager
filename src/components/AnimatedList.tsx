@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 
 export interface AnimatedListItem {
@@ -32,9 +32,16 @@ export default function AnimatedList<T extends AnimatedListItem>({
 }: AnimatedListProps<T>) {
   const [focusedIndex, setFocusedIndex] = useState<number>(selectedIndex);
   const [mounted, setMounted] = useState(false);
+  const [needsScroll, setNeedsScroll] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    if (reduced || animation === 'none') {
+      setMounted(true);
+      return;
+    }
     setMounted(false);
     let innerId = 0;
     const outerId = window.requestAnimationFrame(() => {
@@ -44,7 +51,21 @@ export default function AnimatedList<T extends AnimatedListItem>({
       window.cancelAnimationFrame(outerId);
       if (innerId) window.cancelAnimationFrame(innerId);
     };
-  }, [items.length]);
+  }, [items.length, animation]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const inner = innerRef.current;
+    if (!list || !inner) return;
+    const check = () => {
+      setNeedsScroll(inner.offsetHeight > list.clientHeight + 1);
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(list);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [items.length, maxHeightClassName]);
 
   useEffect(() => {
     setFocusedIndex(selectedIndex);
@@ -85,7 +106,7 @@ export default function AnimatedList<T extends AnimatedListItem>({
 
   if (items.length === 0) {
     return (
-      <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-8 text-center text-xs text-zinc-500 backdrop-blur-xl">
+      <div className="rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-8 text-center text-xs text-zinc-500">
         {emptyText}
       </div>
     );
@@ -96,21 +117,30 @@ export default function AnimatedList<T extends AnimatedListItem>({
       ref={listRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      className={`space-y-2.5 overflow-y-auto pr-1 focus:outline-none ${maxHeightClassName}`}
+      className={`${
+        needsScroll ? 'overflow-y-auto overscroll-contain' : 'overflow-y-hidden'
+      } pr-1 focus:outline-none ${maxHeightClassName}`}
     >
-      {items.map((item, index) => {
+      <div ref={innerRef} className="space-y-2.5">
+        {items.map((item, index) => {
           const isSelected = index === selectedIndex;
           const isFocused = index === focusedIndex;
 
           const animStyle =
             animation === 'slide'
               ? {
+                  opacity: mounted ? 1 : 0,
                   transform: mounted
                     ? 'translate3d(0, 0, 0)'
-                    : 'translate3d(0, 28px, 0)',
-                  transition: `transform 620ms cubic-bezier(0.16, 1, 0.3, 1) ${index * 85}ms, background-color 160ms ease, border-color 160ms ease`,
+                    : 'translate3d(0, 14px, 0)',
+                  transition: `opacity 360ms ease ${index * 45}ms, transform 420ms cubic-bezier(0.16, 1, 0.3, 1) ${index * 45}ms, background-color 160ms ease, border-color 160ms ease`,
                 }
-              : undefined;
+              : animation === 'fade'
+                ? {
+                    opacity: mounted ? 1 : 0,
+                    transition: `opacity 300ms ease ${index * 35}ms, background-color 160ms ease, border-color 160ms ease`,
+                  }
+                : undefined;
 
           return (
             <button
@@ -120,15 +150,15 @@ export default function AnimatedList<T extends AnimatedListItem>({
               style={animStyle}
               onMouseEnter={() => !item.disabled && setFocusedIndex(index)}
               onClick={() => !item.disabled && onItemSelect?.(item, index)}
-              className={`group flex w-full items-center justify-between gap-4 rounded-2xl border px-5 py-3.5 text-left backdrop-blur-xl backdrop-saturate-150 ${
+              className={`group flex w-full items-center justify-between gap-4 rounded-2xl border px-5 py-3.5 text-left ${
                 item.disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
               } ${
                 isDark
                   ? isSelected
-                    ? 'border-white/45 bg-black/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                    ? 'border-white/45 bg-zinc-950/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
                     : isFocused
-                      ? 'border-white/25 bg-black/40'
-                      : 'border-white/[0.12] bg-black/30 hover:border-white/25'
+                      ? 'border-white/25 bg-zinc-950/75'
+                      : 'border-white/[0.12] bg-zinc-950/65 hover:border-white/25'
                   : isSelected
                     ? 'border-zinc-900 bg-zinc-100'
                     : 'border-zinc-200 bg-white'
@@ -176,7 +206,7 @@ export default function AnimatedList<T extends AnimatedListItem>({
                   </span>
                 )}
                 <span
-                  className={`flex h-4 w-4 items-center justify-center rounded-full border transition-all ${
+                  className={`flex h-4 w-4 items-center justify-center rounded-full border transition-colors ${
                     isSelected
                       ? 'border-white bg-white text-black'
                       : 'border-zinc-700 bg-transparent text-transparent group-hover:border-zinc-500'
@@ -188,6 +218,7 @@ export default function AnimatedList<T extends AnimatedListItem>({
             </button>
           );
         })}
+      </div>
     </div>
   );
 }

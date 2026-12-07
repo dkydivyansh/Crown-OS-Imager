@@ -68,10 +68,10 @@ export function SelectDriveStep({
         <button
           type="button"
           onClick={handleRefresh}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-white/20 hover:text-white cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/[0.12] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:border-white/45 hover:bg-white/[0.18] active:scale-[0.98] cursor-pointer"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 text-zinc-400 ${refreshing ? 'animate-spin' : ''}`}
+            className={`h-3.5 w-3.5 text-white/90 ${refreshing ? 'animate-spin' : ''}`}
           />
           <span>Rescan</span>
         </button>
@@ -88,8 +88,8 @@ export function SelectDriveStep({
       />
 
       {confirmOpen && selectedDrive && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6 backdrop-blur-xl">
-          <div className="w-full max-w-sm rounded-3xl border border-white/[0.12] bg-black/55 p-6 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_24px_48px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.1)] animate-step-enter">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6">
+          <div className="w-full max-w-sm rounded-3xl border border-white/[0.12] bg-zinc-950/95 p-6 shadow-[0_24px_48px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.1)] animate-step-enter">
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-400/10 text-amber-300">
                 <AlertTriangle className="h-4 w-4" />
