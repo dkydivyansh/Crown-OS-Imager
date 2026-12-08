@@ -80,6 +80,12 @@ const SPEED_PROBE_BYTES: u64 = 1024 * 1024;
 
 struct TempFileGuard(Option<PathBuf>);
 
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
@@ -777,19 +783,83 @@ fn download_single_stream(
     Ok(downloaded)
 }
 
+fn cache_paths_for_image(
+    url: &str,
+    expected_sha256: Option<&str>,
+) -> Result<(PathBuf, PathBuf, PathBuf), PlatformError> {
+    let cache_dir = std::env::temp_dir().join("crown-os-imager-cache");
+    fs::create_dir_all(&cache_dir)?;
+
+    let key_material = expected_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| url.trim().to_string());
+
+    let digest = hex::encode(Sha256::digest(key_material.as_bytes()));
+    let short_key = &digest[..16];
+    let cache_path = cache_dir.join(format!("crown-os-{short_key}.iso"));
+    let part_path = cache_dir.join(format!("crown-os-{short_key}.iso.part"));
+    Ok((cache_dir, cache_path, part_path))
+}
+
+fn cleanup_stale_cache_entries(cache_dir: &Path, keep_cache: &Path, keep_part: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path != keep_cache && path != keep_part {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn download_catalog_image(
     url: &str,
     mirror_url: Option<&str>,
     expected_sha256: Option<&str>,
     control: &Arc<JobControl>,
     emit: &mut dyn FnMut(FlashProgressEvent),
-) -> Result<(File, u64, Option<String>, TempFileGuard), PlatformError> {
-    let temp_path =
-        std::env::temp_dir().join(format!("crown-os-imager-{}.iso.tmp", std::process::id()));
-    let guard = TempFileGuard(Some(temp_path.clone()));
-
+) -> Result<(File, u64, Option<String>), PlatformError> {
     if control.is_cancelled() {
         return Err(PlatformError::Other("Download aborted".to_string()));
+    }
+
+    let expected_norm = expected_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    let (cache_dir, cache_path, part_path) =
+        cache_paths_for_image(url, expected_norm.as_deref())?;
+
+    if let Some(ref norm) = expected_norm {
+        if let Ok(meta) = fs::metadata(&cache_path) {
+            let cached_size = meta.len();
+            if cached_size > 0 {
+                emit(FlashProgressEvent {
+                    phase: FlashPhase::Downloading,
+                    bytes_processed: cached_size,
+                    total_bytes: cached_size,
+                    speed_mbps: 0.0,
+                    message: Some("Using cached image from temp folder".to_string()),
+                });
+                let computed = hash_file_with_progress(
+                    &cache_path,
+                    cached_size,
+                    FlashPhase::Preparing,
+                    "Verifying cached package SHA-256",
+                    control,
+                    emit,
+                )?;
+                if computed == *norm {
+                    let file = File::open(&cache_path)?;
+                    return Ok((file, cached_size, Some(computed)));
+                }
+                let _ = fs::remove_file(&cache_path);
+            }
+        }
     }
 
     let probe = select_fastest_source(url, mirror_url, emit);
@@ -797,13 +867,42 @@ fn download_catalog_image(
         return Err(PlatformError::Other("Download aborted".to_string()));
     }
 
+    if expected_norm.is_none() {
+        if let (Some(ref p), Ok(meta)) = (&probe, fs::metadata(&cache_path)) {
+            let cached_size = meta.len();
+            if p.total_bytes > 0 && cached_size == p.total_bytes {
+                emit(FlashProgressEvent {
+                    phase: FlashPhase::Downloading,
+                    bytes_processed: cached_size,
+                    total_bytes: cached_size,
+                    speed_mbps: 0.0,
+                    message: Some("Using cached image from temp folder".to_string()),
+                });
+                let computed = hash_file_with_progress(
+                    &cache_path,
+                    cached_size,
+                    FlashPhase::Preparing,
+                    "Verifying cached package SHA-256",
+                    control,
+                    emit,
+                )?;
+                let file = File::open(&cache_path)?;
+                return Ok((file, cached_size, Some(computed)));
+            }
+            let _ = fs::remove_file(&cache_path);
+        }
+    }
+
+    cleanup_stale_cache_entries(&cache_dir, &cache_path, &part_path);
+    let mut part_guard = TempFileGuard(Some(part_path.clone()));
+
     let final_size = match probe {
         Some(meta) if meta.supports_ranges && meta.total_bytes >= MULTIPART_THRESHOLD_BYTES => {
             download_multipart(
                 &meta.final_url,
                 meta.label,
                 meta.total_bytes,
-                &temp_path,
+                &part_path,
                 control,
                 emit,
             )?;
@@ -813,20 +912,20 @@ fn download_catalog_image(
             download_single_stream(
                 &meta.final_url,
                 meta.supports_ranges,
-                &temp_path,
+                &part_path,
                 control,
                 emit,
             )?
         }
         None => {
-            match download_single_stream(url, false, &temp_path, control, emit) {
+            match download_single_stream(url, false, &part_path, control, emit) {
                 Ok(sz) => sz,
                 Err(primary_err) => {
                     if control.is_cancelled() {
                         return Err(primary_err);
                     }
                     if let Some(m) = mirror_url.map(str::trim).filter(|u| !u.is_empty()) {
-                        download_single_stream(m, false, &temp_path, control, emit)?
+                        download_single_stream(m, false, &part_path, control, emit)?
                     } else {
                         return Err(primary_err);
                     }
@@ -836,7 +935,7 @@ fn download_catalog_image(
     };
 
     let computed = hash_file_with_progress(
-        &temp_path,
+        &part_path,
         final_size,
         FlashPhase::Preparing,
         "Verifying package SHA-256",
@@ -844,17 +943,20 @@ fn download_catalog_image(
         emit,
     )?;
 
-    if let Some(expected) = expected_sha256 {
-        let norm = expected.trim().to_ascii_lowercase();
-        if !norm.is_empty() && norm != computed {
+    if let Some(ref norm) = expected_norm {
+        if *norm != computed {
             return Err(PlatformError::Other(format!(
                 "Downloaded image SHA-256 mismatch (expected {norm}, got {computed})"
             )));
         }
     }
 
-    let file = File::open(&temp_path)?;
-    Ok((file, final_size, Some(computed), guard))
+    let _ = fs::remove_file(&cache_path);
+    fs::rename(&part_path, &cache_path)?;
+    part_guard.disarm();
+
+    let file = File::open(&cache_path)?;
+    Ok((file, final_size, Some(computed)))
 }
 
 pub fn execute_flash_pipeline(
@@ -886,7 +988,6 @@ pub fn execute_flash_pipeline(
         })?;
     validate_target_drive(target).map_err(|e| PlatformError::Other(e.to_string()))?;
 
-    let mut _temp_guard = TempFileGuard(None);
     let (mut image_file, image_size, verified_sha) = match &req.source {
         ImageSource::LocalFile { path } => {
             prepare_local_file(path, req.expected_sha256.as_deref(), control, emit)?
@@ -897,10 +998,7 @@ pub fn execute_flash_pipeline(
             sha256,
         } => {
             let expected = req.expected_sha256.as_deref().or(sha256.as_deref());
-            let (file, size, digest, guard) =
-                download_catalog_image(url, mirror_url.as_deref(), expected, control, emit)?;
-            _temp_guard = guard;
-            (file, size, digest)
+            download_catalog_image(url, mirror_url.as_deref(), expected, control, emit)?
         }
     };
 

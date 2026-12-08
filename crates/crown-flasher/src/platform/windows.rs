@@ -24,9 +24,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Ioctl::{
     PropertyStandardQuery, StorageDeviceProperty, DISK_GEOMETRY_EX, FSCTL_DISMOUNT_VOLUME,
-    FSCTL_LOCK_VOLUME, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_DISK_UPDATE_PROPERTIES,
-    IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
-    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
+    FSCTL_LOCK_VOLUME, IOCTL_DISK_DELETE_DRIVE_LAYOUT, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+    IOCTL_DISK_UPDATE_PROPERTIES, IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+    IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
+    STORAGE_PROPERTY_QUERY,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -727,6 +728,22 @@ pub fn write_and_verify_device(
         FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH,
     )?;
 
+    // Drop Windows partition table objects before raw sector writes so the OS does not
+    // mount stale partitions or interfere with direct I/O.
+    unsafe {
+        let mut dummy: u32 = 0;
+        DeviceIoControl(
+            disk_handle.as_raw(),
+            IOCTL_DISK_DELETE_DRIVE_LAYOUT,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            0,
+            &mut dummy,
+            ptr::null_mut(),
+        );
+    }
+
     image_file.seek(SeekFrom::Start(0))?;
     seek_handle_start(disk_handle.as_raw())?;
 
@@ -798,17 +815,6 @@ pub fn write_and_verify_device(
 
     unsafe {
         FlushFileBuffers(disk_handle.as_raw());
-        let mut dummy: u32 = 0;
-        DeviceIoControl(
-            disk_handle.as_raw(),
-            IOCTL_DISK_UPDATE_PROPERTIES,
-            ptr::null(),
-            0,
-            ptr::null_mut(),
-            0,
-            &mut dummy,
-            ptr::null_mut(),
-        );
     }
 
     let source_digest = hex::encode(source_hasher.finalize());
@@ -893,6 +899,20 @@ pub fn write_and_verify_device(
             DeviceIoControl(
                 disk_handle.as_raw(),
                 IOCTL_STORAGE_EJECT_MEDIA,
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                0,
+                &mut dummy,
+                ptr::null_mut(),
+            );
+        }
+    } else {
+        let mut dummy: u32 = 0;
+        unsafe {
+            DeviceIoControl(
+                disk_handle.as_raw(),
+                IOCTL_DISK_UPDATE_PROPERTIES,
                 ptr::null(),
                 0,
                 ptr::null_mut(),
