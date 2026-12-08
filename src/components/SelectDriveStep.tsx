@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { useMemo } from 'react';
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import type { CrownEdition, TargetDrive } from '../data/mockData';
 import AnimatedList, { type AnimatedListItem } from './AnimatedList';
 
 interface SelectDriveStepProps {
   drives: TargetDrive[];
+  loading?: boolean;
+  error?: string | null;
   selectedEdition: CrownEdition;
   selectedDrive: TargetDrive | null;
   confirmOpen: boolean;
@@ -20,6 +22,8 @@ interface DriveListItem extends AnimatedListItem {
 
 export function SelectDriveStep({
   drives,
+  loading = false,
+  error = null,
   selectedEdition,
   selectedDrive,
   confirmOpen,
@@ -28,8 +32,6 @@ export function SelectDriveStep({
   onCloseConfirm,
   onConfirmFlash,
 }: SelectDriveStepProps) {
-  const [refreshing, setRefreshing] = useState(false);
-
   const listItems: DriveListItem[] = useMemo(
     () =>
       drives.map((drive) => {
@@ -52,40 +54,66 @@ export function SelectDriveStep({
     ? listItems.findIndex((item) => item.drive.id === selectedDrive.id)
     : -1;
 
-  const handleRefresh = () => {
-    setRefreshing(true);
-    onRefreshDrives();
-    window.setTimeout(() => setRefreshing(false), 450);
-  };
-
   return (
     <div className="flex min-h-[430px] w-full flex-col justify-center">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <h2 className="text-xl font-semibold tracking-tight text-white">
           Select Target Drive
         </h2>
 
         <button
           type="button"
-          onClick={handleRefresh}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/[0.12] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:border-white/45 hover:bg-white/[0.18] active:scale-[0.98] cursor-pointer"
+          disabled={loading}
+          onClick={onRefreshDrives}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/[0.12] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:border-white/45 hover:bg-white/[0.18] disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.98] cursor-pointer"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 text-white/90 ${refreshing ? 'animate-spin' : ''}`}
+            className={`h-3.5 w-3.5 text-white/90 ${
+              loading ? 'animate-spin motion-reduce:animate-none' : ''
+            }`}
           />
-          <span>Rescan</span>
+          <span>{loading ? 'Scanning...' : 'Rescan'}</span>
         </button>
       </div>
 
-      <AnimatedList
-        items={listItems}
-        selectedIndex={selectedIndex}
-        onItemSelect={(item) => onSelectDrive(item.drive)}
-        animation="slide"
-        theme="dark"
-        maxHeightClassName="max-h-[390px]"
-        emptyText="No removable USB drives detected."
-      />
+      {loading && drives.length === 0 ? (
+        <div
+          className="flex items-center gap-3 rounded-2xl border border-white/[0.12] bg-zinc-950/70 px-5 py-4 text-sm text-zinc-200"
+          role="status"
+          aria-live="polite"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-white motion-reduce:animate-none" />
+          <span>Scanning removable USB drives...</span>
+        </div>
+      ) : error && drives.length === 0 ? (
+        <div className="rounded-2xl border border-red-500/30 bg-zinc-950/75 p-6 text-center">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-400">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <p className="mt-3 text-sm font-medium text-white">
+            Unable to enumerate USB drives
+          </p>
+          <p className="mt-1 text-xs text-zinc-400">{error}</p>
+          <button
+            type="button"
+            onClick={onRefreshDrives}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-white/[0.12] px-4 py-2 text-xs font-semibold text-white transition-colors hover:border-white/50 hover:bg-white/[0.18] cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : (
+        <AnimatedList
+          items={listItems}
+          selectedIndex={selectedIndex}
+          onItemSelect={(item) => onSelectDrive(item.drive)}
+          animation="slide"
+          theme="dark"
+          maxHeightClassName="max-h-[370px]"
+          emptyText="No removable USB drives detected. Insert a USB drive and click Rescan."
+        />
+      )}
 
       {confirmOpen && selectedDrive && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6">

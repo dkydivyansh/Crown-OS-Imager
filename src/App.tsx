@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { X } from 'lucide-react';
 import pkg from '../package.json';
-import { fetchManifest, type LauncherNotice } from './api/manifest';
+import { fetchManifest, formatSizeLabel, type LauncherNotice } from './api/manifest';
 import {
   CROWN_OS_EDITIONS,
   MOCK_REMOVABLE_DRIVES,
@@ -28,7 +30,9 @@ export default function App() {
   const [launcherNotice, setLauncherNotice] = useState<LauncherNotice | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
 
-  const [drives, setDrives] = useState<TargetDrive[]>(MOCK_REMOVABLE_DRIVES);
+  const [drives, setDrives] = useState<TargetDrive[]>([]);
+  const [drivesLoading, setDrivesLoading] = useState(false);
+  const [drivesError, setDrivesError] = useState<string | null>(null);
   const [selectedDrive, setSelectedDrive] = useState<TargetDrive | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [flashFinished, setFlashFinished] = useState(false);
@@ -92,8 +96,100 @@ export default function App() {
     setCatalogError(null);
   }, []);
 
+  const loadDrives = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent ?? false;
+    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (!inTauri) {
+      setDrives([...MOCK_REMOVABLE_DRIVES]);
+      setDrivesError(null);
+      return;
+    }
+
+    if (!silent) {
+      setDrivesLoading(true);
+    }
+    setDrivesError(null);
+    try {
+      interface BackendDriveInfo {
+        devicePath: string;
+        displayName: string;
+        vendor: string;
+        model: string;
+        sizeBytes: number;
+        busType: string;
+        mountPoints: string[];
+      }
+      const list = await invoke<BackendDriveInfo[]>('list_drives');
+      const mapped: TargetDrive[] = list.map((d) => ({
+        id: d.devicePath,
+        name: d.displayName,
+        vendor: d.vendor || 'USB',
+        devicePath: d.devicePath,
+        busProtocol: d.busType.toUpperCase(),
+        sizeBytes: d.sizeBytes,
+        sizeLabel: formatSizeLabel(d.sizeBytes),
+        mountPoint: d.mountPoints[0] ?? 'Unmounted',
+        filesystem: 'Removable',
+        serial: d.devicePath,
+      }));
+      setDrives((prev) => {
+        const unchanged =
+          prev.length === mapped.length &&
+          prev.every(
+            (item, idx) =>
+              item.id === mapped[idx]?.id &&
+              item.sizeBytes === mapped[idx]?.sizeBytes &&
+              item.name === mapped[idx]?.name &&
+              item.mountPoint === mapped[idx]?.mountPoint
+          );
+        return unchanged ? prev : mapped;
+      });
+      setSelectedDrive((prev) => {
+        if (!prev) return null;
+        const stillPresent = mapped.find((item) => item.id === prev.id) ?? null;
+        if (!stillPresent) {
+          setConfirmOpen(false);
+        }
+        return stillPresent;
+      });
+    } catch (err) {
+      setDrivesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!silent) {
+        setDrivesLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (step !== 3) return;
+    void loadDrives();
+
+    const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (!inTauri) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen('drives-changed', () => {
+      if (!disposed) {
+        void loadDrives({ silent: true });
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [step, loadDrives]);
+
   const handleRefreshDrives = () => {
-    setDrives([...MOCK_REMOVABLE_DRIVES]);
+    void loadDrives();
   };
 
   const handleFlashAnother = () => {
@@ -203,8 +299,10 @@ export default function App() {
         <Stepper
           step={step}
           onStepChange={(next) => {
-            if (next === 4 && step === 3) {
-              setConfirmOpen(true);
+            if (next === 4) {
+              if (step === 3 && selectedDrive) {
+                setConfirmOpen(true);
+              }
               return;
             }
             setStep(next);
@@ -279,6 +377,8 @@ export default function App() {
             {selectedEdition ? (
               <SelectDriveStep
                 drives={drives}
+                loading={drivesLoading}
+                error={drivesError}
                 selectedEdition={selectedEdition}
                 selectedDrive={selectedDrive}
                 confirmOpen={confirmOpen}
@@ -295,7 +395,7 @@ export default function App() {
             ) : null}
           </Step>
 
-          <Step title="Write & Verify">
+          <Step title="Write & Verify" disabled>
             {selectedDrive && selectedEdition ? (
               <FlashProgressStep
                 selectedEdition={selectedEdition}

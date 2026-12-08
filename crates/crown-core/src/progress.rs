@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ImageSource {
     LocalFile { path: String },
-    CatalogUrl { url: String, sha256: Option<String> },
+    CatalogUrl {
+        url: String,
+        #[serde(default)]
+        mirror_url: Option<String>,
+        sha256: Option<String>,
+    },
 }
 
 /// Request payload sent to the elevated `crown-flasher` sidecar.
@@ -25,6 +30,7 @@ pub struct FlashRequest {
 pub enum FlashPhase {
     Preparing,
     Downloading,
+    Paused,
     Flashing,
     Verifying,
     Ejecting,

@@ -23,6 +23,7 @@ export interface StepProps {
   title?: ReactNode;
   description?: ReactNode;
   icon?: ReactNode;
+  disabled?: boolean;
 }
 
 interface StepIndicatorProps {
@@ -280,7 +281,10 @@ export default function Stepper({
   };
 
   const reachable = (number: number) =>
-    !disableStepIndicators && number !== current && (!linear || number <= Math.min(reached, total));
+    !disableStepIndicators &&
+    !steps[number - 1]?.props.disabled &&
+    number !== current &&
+    (!linear || number <= Math.min(reached, total));
 
   useIsomorphicLayoutEffect(() => {
     const root = rootRef.current;
