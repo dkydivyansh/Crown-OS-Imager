@@ -325,4 +325,46 @@ describe("Cloudflare Access JWT verification", () => {
 		});
 		expect(rejectedEmail).toBeNull();
 	});
+
+	it("handles Cloudflare Access fallback routes and trailing slashes without 404", async () => {
+		const adminSlash = await SELF.fetch("https://example.com/admin/");
+		expect(adminSlash.status).toBe(200);
+
+		const loginRoute = await SELF.fetch("https://example.com/login");
+		expect(loginRoute.status).toBe(200);
+
+		const cfLogin = await SELF.fetch(
+			"https://example.com/cdn-cgi/access/login?redirect_url=%2Fadmin",
+			{ redirect: "manual" },
+		);
+		expect(cfLogin.status).toBe(302);
+		expect(cfLogin.headers.get("Location")).toBe(
+			"https://dkydivyansh.cloudflareaccess.com/cdn-cgi/access/login/example.com?redirect_url=https%3A%2F%2Fexample.com%2Fadmin",
+		);
+
+		const cfLoginExternal = await SELF.fetch(
+			"https://example.com/cdn-cgi/access/login?redirect_url=https%3A%2F%2Fevil.example%2Fsteal",
+			{ redirect: "manual" },
+		);
+		expect(cfLoginExternal.status).toBe(302);
+		expect(cfLoginExternal.headers.get("Location")).toBe(
+			"https://dkydivyansh.cloudflareaccess.com/cdn-cgi/access/login/example.com?redirect_url=https%3A%2F%2Fexample.com%2Fadmin",
+		);
+
+		const cfLogout = await SELF.fetch("https://example.com/cdn-cgi/access/logout", {
+			redirect: "manual",
+		});
+		expect(cfLogout.status).toBe(302);
+		expect(cfLogout.headers.get("Location")).toBe(
+			"https://dkydivyansh.cloudflareaccess.com/cdn-cgi/access/logout",
+		);
+
+		const cfAuthorized = await SELF.fetch("https://example.com/cdn-cgi/access/authorized", {
+			redirect: "manual",
+		});
+		expect(cfAuthorized.status).toBe(302);
+		expect(cfAuthorized.headers.get("Location")).toBe(
+			"https://example.com/admin?cf_error=unprotected_host",
+		);
+	});
 });

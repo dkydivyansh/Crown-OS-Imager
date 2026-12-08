@@ -430,8 +430,41 @@ export const ADMIN_HTML = `<!doctype html>
       $("revealedTokensBanner").classList.remove("hidden");
     }
 
+    function setAuthTab(mode) {
+      document.querySelectorAll(".auth-tab").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-auth") === mode);
+      });
+      ["bearer", "cloudflare", "email"].forEach((id) => {
+        $("authPanel-" + id).classList.toggle("hidden", id !== mode);
+      });
+    }
+
+    function buildAccessLoginUrl() {
+      return location.origin + "/admin";
+    }
+
     async function boot() {
-      bootstrapInfo = await api("/api/admin/bootstrap-status");
+      const params = new URLSearchParams(location.search);
+      const cfError = params.get("cf_error");
+      if (cfError) {
+        setAuthTab("cloudflare");
+        if (cfError === "disabled") {
+          showToast("Cloudflare Access authentication is disabled in auth settings.");
+        } else if (cfError === "unprotected_host") {
+          showToast("Add this hostname (" + location.host + ") as a Self-Hosted App in Cloudflare Zero Trust Access.");
+        }
+        params.delete("cf_error");
+        const cleanQuery = params.toString();
+        history.replaceState(null, "", location.pathname + (cleanQuery ? "?" + cleanQuery : ""));
+      }
+
+      try {
+        bootstrapInfo = await api("/api/admin/bootstrap-status");
+      } catch {
+        setAuthTab("cloudflare");
+        $("authSubtitle").textContent = "This endpoint is protected by Cloudflare Access. Continue to /admin to authenticate.";
+        return;
+      }
       if (!bootstrapInfo.adminInitialized) {
         $("authTitle").textContent = "First-Time Token Setup";
         $("authSubtitle").textContent = "Initialize Admin & Webhook Bearer tokens, or sign in via Cloudflare Access / Email Auth.";
@@ -858,12 +891,7 @@ export const ADMIN_HTML = `<!doctype html>
 
     document.querySelectorAll(".auth-tab").forEach((btn) => {
       btn.onclick = () => {
-        document.querySelectorAll(".auth-tab").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        const mode = btn.getAttribute("data-auth");
-        ["bearer", "cloudflare", "email"].forEach((id) => {
-          $("authPanel-" + id).classList.toggle("hidden", id !== mode);
-        });
+        setAuthTab(btn.getAttribute("data-auth"));
       };
     });
 
@@ -907,7 +935,11 @@ export const ADMIN_HTML = `<!doctype html>
     };
 
     $("cfAccessLoginBtn").onclick = () => {
-      location.href = "/cdn-cgi/access/login?redirect_url=" + encodeURIComponent("/admin");
+      if (location.pathname === "/admin") {
+        showToast("Cloudflare Access did not protect /admin on this host. Check Zero Trust Destinations or use another auth tab.");
+        return;
+      }
+      location.href = buildAccessLoginUrl();
     };
 
     $("emailRequestBtn").onclick = async () => {
@@ -946,7 +978,11 @@ export const ADMIN_HTML = `<!doctype html>
     };
 
     $("emailAccessGoBtn").onclick = () => {
-      location.href = "/cdn-cgi/access/login?redirect_url=" + encodeURIComponent("/admin");
+      if (location.pathname === "/admin") {
+        showToast("Cloudflare Access did not protect /admin on this host. Check Zero Trust Destinations.");
+        return;
+      }
+      location.href = buildAccessLoginUrl();
     };
 
     $("signOutBtn").onclick = async () => {

@@ -263,7 +263,12 @@ function parseCookie(cookieHeader: string | null, name: string): string | null {
 		if (idx <= 0) continue;
 		const key = part.slice(0, idx).trim();
 		if (key === name) {
-			return decodeURIComponent(part.slice(idx + 1).trim());
+			const raw = part.slice(idx + 1).trim();
+			try {
+				return decodeURIComponent(raw);
+			} catch {
+				return raw;
+			}
 		}
 	}
 	return null;

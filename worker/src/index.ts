@@ -121,18 +121,36 @@ async function requireAdminSession(
 	return { session: result.session, response: null };
 }
 
+function normalizePath(pathname: string): string {
+	return pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
+}
+
+function resolveSameOriginRedirect(
+	raw: string | null,
+	origin: string,
+	fallbackPath = "/admin",
+): string {
+	if (!raw) return `${origin}${fallbackPath}`;
+	try {
+		const parsed = new URL(raw, origin);
+		return parsed.origin === origin ? parsed.toString() : `${origin}${fallbackPath}`;
+	} catch {
+		return `${origin}${fallbackPath}`;
+	}
+}
+
 export default {
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
-		const path = url.pathname;
+		const path = normalizePath(url.pathname);
 
 		if (request.method === "OPTIONS") {
 			return withCors(new Response(null, { status: 204 }));
 		}
 
 		try {
-			if (request.method === "GET" && (path === "/" || path === "/admin")) {
-				return new Response(ADMIN_HTML, {
+			if ((request.method === "GET" || request.method === "HEAD") && (path === "/" || path === "/admin" || path === "/login")) {
+				return new Response(request.method === "HEAD" ? null : ADMIN_HTML, {
 					status: 200,
 					headers: {
 						"Content-Type": "text/html; charset=utf-8",
@@ -141,12 +159,58 @@ export default {
 				});
 			}
 
-			if (request.method === "GET" && path === "/manifest.json") {
+			if (request.method === "GET" && path === "/cdn-cgi/access/login") {
+				const authConfig = await getAuthConfig(env.MANIFEST_KV, authEnvDefaults());
+				const target = resolveSameOriginRedirect(url.searchParams.get("redirect_url"), url.origin);
+				if (!authConfig.cloudflareAuthEnabled || !authConfig.accessTeamDomain) {
+					return Response.redirect(`${url.origin}/admin?cf_error=disabled`, 302);
+				}
+				const teamLogin = new URL(
+					`https://${authConfig.accessTeamDomain}/cdn-cgi/access/login/${url.host}`,
+				);
+				teamLogin.searchParams.set("redirect_url", target);
+				return Response.redirect(teamLogin.toString(), 302);
+			}
+
+			if (request.method === "GET" && path === "/cdn-cgi/access/logout") {
+				const authConfig = await getAuthConfig(env.MANIFEST_KV, authEnvDefaults());
+				const location =
+					authConfig.cloudflareAuthEnabled && authConfig.accessTeamDomain
+						? `https://${authConfig.accessTeamDomain}/cdn-cgi/access/logout`
+						: `${url.origin}/admin`;
+				const secureAttr = url.protocol === "https:" ? "; Secure" : "";
+				return new Response(null, {
+					status: 302,
+					headers: {
+						Location: location,
+						"Set-Cookie": `CF_Authorization=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secureAttr}`,
+					},
+				});
+			}
+
+			if (request.method === "GET" && path === "/cdn-cgi/access/authorized") {
+				const authConfig = await getAuthConfig(env.MANIFEST_KV, authEnvDefaults());
+				const cfIdentity = await verifyCloudflareAccessRequest(request, authConfig);
+				const dest = cfIdentity
+					? `${url.origin}/admin`
+					: `${url.origin}/admin?cf_error=unprotected_host`;
+				return Response.redirect(dest, 302);
+			}
+
+			if ((request.method === "GET" || request.method === "HEAD") && path === "/manifest.json") {
 				const manifest = await getPublicManifest(env.MANIFEST_KV);
 				return withCors(
-					json(manifest, 200, {
-						"Cache-Control": "public, max-age=60",
-					}),
+					request.method === "HEAD"
+						? new Response(null, {
+								status: 200,
+								headers: {
+									"Content-Type": "application/json; charset=utf-8",
+									"Cache-Control": "public, max-age=60",
+								},
+							})
+						: json(manifest, 200, {
+								"Cache-Control": "public, max-age=60",
+							}),
 				);
 			}
 

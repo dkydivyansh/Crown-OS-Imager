@@ -22,7 +22,9 @@ export default defineConfig({
 			MANIFEST_KV: bindings.kv({ id: "92d6e1fab716451481d7edad3aefdce4" }),
 			GITHUB_REPO: bindings.text("Crown-OS/crownos-iso"),
 			ACCESS_TEAM_DOMAIN: bindings.text("dkydivyansh.cloudflareaccess.com"),
-			ACCESS_AUD: bindings.text(""),
+			ACCESS_AUD: bindings.text(
+				"f4d9e753e27ffa6de502492b2062166a2c4ff7734658f212d0c398d661248971",
+			),
 			EMAIL_FROM: bindings.text("noreply@dkydivyansh.com"),
 		},
 	},
