@@ -11,6 +11,13 @@ export interface CrownEdition {
   releaseDate: string;
   recommended?: boolean;
   category: 'Workstation' | 'Server' | 'Minimal' | 'Specialized';
+  channel?: 'stable' | 'beta' | 'alpha' | 'testing';
+  isoUrl?: string;
+  mirrorUrl?: string;
+  sha256?: string;
+  gpgFingerprint?: string;
+  releaseUrl?: string;
+  isLatest?: boolean;
 }
 
 export interface TargetDrive {

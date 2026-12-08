@@ -1,5 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import pkg from '../package.json';
+import { fetchManifest, type LauncherNotice } from './api/manifest';
 import {
   CROWN_OS_EDITIONS,
   MOCK_REMOVABLE_DRIVES,
@@ -18,14 +20,77 @@ const GITHUB_URL = 'https://github.com/dkydivyansh/Crown-OS-Imager';
 
 export default function App() {
   const [step, setStep] = useState(1);
-  const [selectedEdition, setSelectedEdition] = useState<CrownEdition>(
-    CROWN_OS_EDITIONS[0]
-  );
+  const [editions, setEditions] = useState<CrownEdition[]>([]);
+  const [selectedEdition, setSelectedEdition] = useState<CrownEdition | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [usingOfflineFallback, setUsingOfflineFallback] = useState(false);
+  const [launcherNotice, setLauncherNotice] = useState<LauncherNotice | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+
   const [drives, setDrives] = useState<TargetDrive[]>(MOCK_REMOVABLE_DRIVES);
   const [selectedDrive, setSelectedDrive] = useState<TargetDrive | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [flashFinished, setFlashFinished] = useState(false);
   const [abortSignal, setAbortSignal] = useState(0);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadCatalog = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setCatalogLoading(true);
+    setCatalogError(null);
+
+    try {
+      const manifest = await fetchManifest(controller.signal);
+      if (controller.signal.aborted) return;
+
+      setEditions(manifest.editions);
+      setUsingOfflineFallback(false);
+      setLauncherNotice(manifest.launcher?.notice ?? null);
+
+      setSelectedEdition((prev) => {
+        if (prev) {
+          const match = manifest.editions.find((item) => item.id === prev.id);
+          if (match) return match;
+        }
+        return (
+          manifest.editions.find((item) => item.recommended) ??
+          manifest.editions[0] ??
+          null
+        );
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
+      const message =
+        error instanceof Error ? error.message : 'Unable to fetch release catalog';
+      setCatalogError(message);
+    } finally {
+      if (!controller.signal.aborted) {
+        setCatalogLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCatalog();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [loadCatalog]);
+
+  const handleUseOfflineFallback = useCallback(() => {
+    setEditions(CROWN_OS_EDITIONS);
+    setSelectedEdition(
+      CROWN_OS_EDITIONS.find((item) => item.recommended) ?? CROWN_OS_EDITIONS[0] ?? null
+    );
+    setUsingOfflineFallback(true);
+    setCatalogError(null);
+  }, []);
 
   const handleRefreshDrives = () => {
     setDrives([...MOCK_REMOVABLE_DRIVES]);
@@ -48,6 +113,8 @@ export default function App() {
   const handleStatusChange = useCallback((finished: boolean) => {
     setFlashFinished(finished);
   }, []);
+
+  const showNotice = Boolean(launcherNotice?.enabled && !noticeDismissed);
 
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-black text-zinc-100 select-none">
@@ -95,6 +162,43 @@ export default function App() {
         </div>
       )}
 
+      {showNotice && launcherNotice && (
+        <div
+          className={`absolute top-5 left-6 z-20 flex max-w-md items-center gap-2.5 rounded-full border px-3.5 py-1.5 text-xs ${
+            launcherNotice.level === 'maintenance'
+              ? 'border-red-400/35 bg-red-950/75 text-red-100'
+              : launcherNotice.level === 'warning'
+                ? 'border-amber-400/35 bg-amber-950/75 text-amber-100'
+                : 'border-white/15 bg-zinc-950/80 text-zinc-100'
+          }`}
+        >
+          <span className="truncate font-medium">
+            {launcherNotice.title ? `${launcherNotice.title}: ` : ''}
+            {launcherNotice.message}
+          </span>
+          {launcherNotice.linkUrl && (
+            <a
+              href={launcherNotice.linkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 font-semibold underline underline-offset-2 hover:text-white"
+            >
+              Details
+            </a>
+          )}
+          {launcherNotice.dismissible && (
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={() => setNoticeDismissed(true)}
+              className="shrink-0 text-current/75 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="relative z-10 flex h-full w-full flex-col px-6 py-5">
         <Stepper
           step={step}
@@ -119,35 +223,39 @@ export default function App() {
             step === 4
               ? flashFinished
                 ? {
-                  onClick: (e) => {
-                    e.preventDefault();
-                    handleResetToStart();
-                  },
-                }
+                    onClick: (e) => {
+                      e.preventDefault();
+                      handleResetToStart();
+                    },
+                  }
                 : { style: { visibility: 'hidden' } }
               : {}
           }
           nextButtonProps={
-            step === 3
+            step === 2
               ? {
-                disabled: !selectedDrive,
-                onClick: (e) => {
-                  e.preventDefault();
-                  if (selectedDrive) setConfirmOpen(true);
-                },
-              }
-              : step === 4
-                ? {
-                  onClick: (e) => {
-                    e.preventDefault();
-                    if (flashFinished) {
-                      handleFlashAnother();
-                    } else {
-                      setAbortSignal((n) => n + 1);
-                    }
-                  },
+                  disabled: catalogLoading || !selectedEdition,
                 }
-                : {}
+              : step === 3
+                ? {
+                    disabled: !selectedDrive || !selectedEdition,
+                    onClick: (e) => {
+                      e.preventDefault();
+                      if (selectedDrive) setConfirmOpen(true);
+                    },
+                  }
+                : step === 4
+                  ? {
+                      onClick: (e) => {
+                        e.preventDefault();
+                        if (flashFinished) {
+                          handleFlashAnother();
+                        } else {
+                          setAbortSignal((n) => n + 1);
+                        }
+                      },
+                    }
+                  : {}
           }
         >
           <Step title="Start">
@@ -156,32 +264,39 @@ export default function App() {
 
           <Step title="System Image">
             <SelectOsStep
-              editions={CROWN_OS_EDITIONS}
+              editions={editions}
               selectedEdition={selectedEdition}
+              loading={catalogLoading}
+              error={catalogError}
+              usingOfflineFallback={usingOfflineFallback}
               onSelect={setSelectedEdition}
+              onRefresh={() => void loadCatalog()}
+              onUseOfflineFallback={handleUseOfflineFallback}
             />
           </Step>
 
           <Step title="Target Drive">
-            <SelectDriveStep
-              drives={drives}
-              selectedEdition={selectedEdition}
-              selectedDrive={selectedDrive}
-              confirmOpen={confirmOpen}
-              onSelectDrive={setSelectedDrive}
-              onRefreshDrives={handleRefreshDrives}
-              onCloseConfirm={() => setConfirmOpen(false)}
-              onConfirmFlash={() => {
-                setConfirmOpen(false);
-                setFlashFinished(false);
-                setAbortSignal(0);
-                setStep(4);
-              }}
-            />
+            {selectedEdition ? (
+              <SelectDriveStep
+                drives={drives}
+                selectedEdition={selectedEdition}
+                selectedDrive={selectedDrive}
+                confirmOpen={confirmOpen}
+                onSelectDrive={setSelectedDrive}
+                onRefreshDrives={handleRefreshDrives}
+                onCloseConfirm={() => setConfirmOpen(false)}
+                onConfirmFlash={() => {
+                  setConfirmOpen(false);
+                  setFlashFinished(false);
+                  setAbortSignal(0);
+                  setStep(4);
+                }}
+              />
+            ) : null}
           </Step>
 
           <Step title="Write & Verify">
-            {selectedDrive ? (
+            {selectedDrive && selectedEdition ? (
               <FlashProgressStep
                 selectedEdition={selectedEdition}
                 selectedDrive={selectedDrive}

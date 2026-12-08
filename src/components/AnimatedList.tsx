@@ -1,13 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 
+export type AnimatedListBadgeTone = 'amber' | 'danger' | 'neutral' | 'emerald' | 'sky';
+
+export interface AnimatedListBadge {
+  label: string;
+  tone?: AnimatedListBadgeTone;
+}
+
 export interface AnimatedListItem {
   id?: string;
   title: string;
   description?: string;
   meta?: string;
   badge?: string;
-  badgeTone?: 'amber' | 'danger' | 'neutral';
+  badgeTone?: AnimatedListBadgeTone;
+  badges?: AnimatedListBadge[];
   disabled?: boolean;
 }
 
@@ -93,8 +101,12 @@ export default function AnimatedList<T extends AnimatedListItem>({
 
   const isDark = theme === 'dark';
 
-  const badgeClass = (tone: AnimatedListItem['badgeTone']) => {
+  const badgeClass = (tone: AnimatedListBadgeTone = 'neutral') => {
     switch (tone) {
+      case 'emerald':
+        return 'border-emerald-400/35 bg-emerald-400/12 text-emerald-300';
+      case 'sky':
+        return 'border-sky-400/35 bg-sky-400/12 text-sky-300';
       case 'amber':
         return 'border-amber-400/35 bg-amber-400/12 text-amber-300';
       case 'danger':
@@ -125,6 +137,11 @@ export default function AnimatedList<T extends AnimatedListItem>({
         {items.map((item, index) => {
           const isSelected = index === selectedIndex;
           const isFocused = index === focusedIndex;
+          const rowBadges: AnimatedListBadge[] = item.badges?.length
+            ? item.badges
+            : item.badge
+              ? [{ label: item.badge, tone: item.badgeTone }]
+              : [];
 
           const animStyle =
             animation === 'slide'
@@ -150,7 +167,7 @@ export default function AnimatedList<T extends AnimatedListItem>({
               style={animStyle}
               onMouseEnter={() => !item.disabled && setFocusedIndex(index)}
               onClick={() => !item.disabled && onItemSelect?.(item, index)}
-              className={`group flex w-full items-center justify-between gap-4 rounded-2xl border px-5 py-3.5 text-left ${
+              className={`group flex w-full items-center gap-4 rounded-2xl border px-5 py-3.5 text-left ${
                 item.disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
               } ${
                 isDark
@@ -164,57 +181,63 @@ export default function AnimatedList<T extends AnimatedListItem>({
                     : 'border-zinc-200 bg-white'
               }`}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`truncate text-sm font-medium ${
-                      isDark ? 'text-zinc-100' : 'text-zinc-900'
-                    }`}
-                  >
-                    {item.title}
-                  </span>
-                  {item.badge && (
+              <div className="flex min-w-0 flex-1 items-center">
+                <span
+                  className={`truncate text-[15px] font-semibold tracking-tight ${
+                    isDark ? 'text-zinc-100' : 'text-zinc-900'
+                  }`}
+                >
+                  {item.title}
+                </span>
+              </div>
+
+              {rowBadges.length > 0 && (
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  {rowBadges.map((b, bIdx) => (
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badgeClass(
-                        item.badgeTone
+                      key={`${b.label}-${bIdx}`}
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${badgeClass(
+                        b.tone
                       )}`}
                     >
-                      {item.badge}
+                      {b.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {(item.meta || item.description) && (
+                <div className="flex shrink-0 flex-col items-end justify-center text-right">
+                  {item.meta && (
+                    <span
+                      className={`font-mono text-xs font-medium ${
+                        isDark ? 'text-zinc-100' : 'text-zinc-800'
+                      }`}
+                    >
+                      {item.meta}
+                    </span>
+                  )}
+                  {item.description && (
+                    <span
+                      className={`mt-0.5 text-[11px] ${
+                        isDark ? 'text-zinc-400' : 'text-zinc-600'
+                      }`}
+                    >
+                      {item.description}
                     </span>
                   )}
                 </div>
+              )}
 
-                {item.description && (
-                  <p
-                    className={`mt-0.5 truncate text-xs ${
-                      isDark ? 'text-zinc-200/80' : 'text-zinc-600'
-                    }`}
-                  >
-                    {item.description}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-3">
-                {item.meta && (
-                  <span
-                    className={`font-mono text-xs ${
-                      isDark ? 'text-zinc-200/90' : 'text-zinc-600'
-                    }`}
-                  >
-                    {item.meta}
-                  </span>
-                )}
-                <span
-                  className={`flex h-4 w-4 items-center justify-center rounded-full border transition-colors ${
-                    isSelected
-                      ? 'border-white bg-white text-black'
-                      : 'border-zinc-700 bg-transparent text-transparent group-hover:border-zinc-500'
-                  }`}
-                >
-                  <Check className="h-2.5 w-2.5 stroke-[3]" />
-                </span>
-              </div>
+              <span
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                  isSelected
+                    ? 'border-white bg-white text-black'
+                    : 'border-zinc-700 bg-transparent text-transparent group-hover:border-zinc-500'
+                }`}
+              >
+                <Check className="h-2.5 w-2.5 stroke-[3]" />
+              </span>
             </button>
           );
         })}
