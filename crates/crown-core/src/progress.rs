@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ImageSource {
-    LocalFile { path: String },
+    LocalFile {
+        path: String,
+        #[serde(default)]
+        skip_pre_verify: bool,
+    },
     CatalogUrl {
         url: String,
         #[serde(default)]

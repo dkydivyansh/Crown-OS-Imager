@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   Check,
   CheckCircle2,
@@ -179,124 +178,120 @@ export function FlashProgressStep({
       setProgress(1);
       setSpeedMbps(0);
 
-      let unlisten: (() => void) | null = null;
       let disposed = false;
 
       const startRealFlash = async () => {
         try {
-          unlisten = await listen<BackendFlashProgressEvent>(
-            'flash-progress',
-            (event) => {
-              if (disposed || cancelledRef.current) return;
-              const ev = event.payload;
-              const effectiveTotal = ev.totalBytes || selectedEdition.sizeBytes;
-              const ratio =
-                effectiveTotal > 0
-                  ? Math.min(1, ev.bytesProcessed / effectiveTotal)
-                  : 0;
-              const prevPhase = currentPhaseRef.current;
-              const prevWasDownload =
-                prevPhase === 'downloading' || prevPhase === 'paused';
-              const currIsDownload =
-                ev.phase === 'downloading' || ev.phase === 'paused';
-              const phaseChanged =
-                prevPhase !== ev.phase && !(prevWasDownload && currIsDownload);
-              currentPhaseRef.current = ev.phase;
+          const onProgress = new Channel<BackendFlashProgressEvent>();
+          onProgress.onmessage = (ev) => {
+            if (disposed || cancelledRef.current) return;
+            const effectiveTotal = ev.totalBytes || selectedEdition.sizeBytes;
+            const ratio =
+              effectiveTotal > 0
+                ? Math.min(1, ev.bytesProcessed / effectiveTotal)
+                : 0;
+            const prevPhase = currentPhaseRef.current;
+            const prevWasDownload =
+              prevPhase === 'downloading' || prevPhase === 'paused';
+            const currIsDownload =
+              ev.phase === 'downloading' || ev.phase === 'paused';
+            const phaseChanged =
+              prevPhase !== ev.phase && !(prevWasDownload && currIsDownload);
+            currentPhaseRef.current = ev.phase;
 
-              setSpeedMbps(ev.speedMbps || 0);
-              if (ev.totalBytes > 0) {
-                setBytesProcessed((prev) =>
-                  phaseChanged ? ev.bytesProcessed || 0 : Math.max(prev, ev.bytesProcessed || 0)
-                );
-                setTotalBytes(ev.totalBytes);
-              } else if (phaseChanged) {
-                setBytesProcessed(0);
-              }
-              if (ev.message) {
-                setStatusMessage(ev.message);
-              }
-
-              switch (ev.phase) {
-                case 'preparing':
-                  if (ev.totalBytes > 0) {
-                    pausedRef.current = false;
-                    setIsPaused(false);
-                    setPausePending(false);
-                    setStage('verifying-package');
-                    setActiveIndex(1);
-                    setProgress((p) => Math.max(p, 35 + Math.round(ratio * 10)));
-                  } else {
-                    setStage('downloading');
-                    setActiveIndex(0);
-                    setProgress((p) => Math.max(p, 2));
-                  }
-                  break;
-                case 'downloading':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('downloading');
-                  setActiveIndex(0);
-                  setProgress((p) => Math.max(p, 2, Math.round(ratio * 35)));
-                  break;
-                case 'paused':
-                  pausedRef.current = true;
-                  setIsPaused(true);
-                  setPausePending(false);
-                  setStage('downloading');
-                  setActiveIndex(0);
-                  setSpeedMbps(0);
-                  if (ratio > 0) {
-                    setProgress((p) => Math.max(p, 2, Math.round(ratio * 35)));
-                  }
-                  break;
-                case 'flashing':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('flashing');
-                  setActiveIndex(2);
-                  setProgress((p) => Math.max(p, 45 + Math.round(ratio * 35)));
-                  break;
-                case 'verifying':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('verifying-media');
-                  setActiveIndex(3);
-                  setProgress((p) => Math.max(p, 80 + Math.round(ratio * 18)));
-                  break;
-                case 'ejecting':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('verifying-media');
-                  setActiveIndex(3);
-                  setProgress(99);
-                  break;
-                case 'complete':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('completed');
-                  setActiveIndex(INSTALL_STEPS.length);
-                  setProgress(100);
-                  setSpeedMbps(0);
-                  setBytesProcessed(effectiveTotal);
-                  onStatusChange(true);
-                  break;
-                case 'failed':
-                  pausedRef.current = false;
-                  setIsPaused(false);
-                  setPausePending(false);
-                  setStage('cancelled');
-                  setErrorMessage(ev.message || 'Flashing failed');
-                  setSpeedMbps(0);
-                  onStatusChange(true);
-                  break;
-              }
+            setSpeedMbps(ev.speedMbps || 0);
+            if (ev.totalBytes > 0) {
+              setBytesProcessed((prev) =>
+                phaseChanged ? ev.bytesProcessed || 0 : Math.max(prev, ev.bytesProcessed || 0)
+              );
+              setTotalBytes(ev.totalBytes);
+            } else if (phaseChanged) {
+              setBytesProcessed(0);
             }
-          );
+            if (ev.message) {
+              setStatusMessage(ev.message);
+            }
+
+            switch (ev.phase) {
+              case 'preparing':
+                if (ev.totalBytes > 0) {
+                  pausedRef.current = false;
+                  setIsPaused(false);
+                  setPausePending(false);
+                  setStage('verifying-package');
+                  setActiveIndex(1);
+                  setProgress((p) => Math.max(p, 35 + Math.round(ratio * 10)));
+                } else {
+                  setStage('downloading');
+                  setActiveIndex(0);
+                  setProgress((p) => Math.max(p, 2));
+                }
+                break;
+              case 'downloading':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('downloading');
+                setActiveIndex(0);
+                setProgress((p) => Math.max(p, 2, Math.round(ratio * 35)));
+                break;
+              case 'paused':
+                pausedRef.current = true;
+                setIsPaused(true);
+                setPausePending(false);
+                setStage('downloading');
+                setActiveIndex(0);
+                setSpeedMbps(0);
+                if (ratio > 0) {
+                  setProgress((p) => Math.max(p, 2, Math.round(ratio * 35)));
+                }
+                break;
+              case 'flashing':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('flashing');
+                setActiveIndex(2);
+                setProgress((p) => Math.max(p, 45 + Math.round(ratio * 35)));
+                break;
+              case 'verifying':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('verifying-media');
+                setActiveIndex(3);
+                setProgress((p) => Math.max(p, 80 + Math.round(ratio * 18)));
+                break;
+              case 'ejecting':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('verifying-media');
+                setActiveIndex(3);
+                setProgress(99);
+                break;
+              case 'complete':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('completed');
+                setActiveIndex(INSTALL_STEPS.length);
+                setProgress(100);
+                setSpeedMbps(0);
+                setBytesProcessed(effectiveTotal);
+                onStatusChange(true);
+                break;
+              case 'failed':
+                pausedRef.current = false;
+                setIsPaused(false);
+                setPausePending(false);
+                setStage('cancelled');
+                setErrorMessage(ev.message || 'Flashing failed');
+                setSpeedMbps(0);
+                onStatusChange(true);
+                break;
+            }
+          };
 
           await invoke('start_flash', {
             request: {
@@ -311,6 +306,7 @@ export function FlashProgressStep({
               verifyAfterWrite: true,
               ejectAfterWrite: true,
             },
+            onProgress,
           });
         } catch (err) {
           if (disposed || cancelledRef.current) return;
@@ -330,7 +326,6 @@ export function FlashProgressStep({
       return () => {
         disposed = true;
         cancelledRef.current = true;
-        unlisten?.();
       };
     }
 

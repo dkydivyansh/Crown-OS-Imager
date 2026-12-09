@@ -1,15 +1,22 @@
+mod downloader;
 mod drive_watcher;
 
 use crown_core::catalog::bundled_catalog;
-use crown_core::{DriveInfo, FlashPhase, FlashProgressEvent, FlashRequest, OsCatalog};
+use crown_core::{
+    validate_target_drive, DriveInfo, FlashPhase, FlashProgressEvent, FlashRequest, ImageSource,
+    OsCatalog,
+};
+use downloader::DownloadControl;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use tauri::{Emitter, State};
+use std::sync::{Arc, Mutex};
+use tauri::ipc::Channel;
+use tauri::State;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 struct FlashJobState {
     current_job_id: AtomicU64,
+    active_control: Mutex<Option<Arc<DownloadControl>>>,
     active_child: Mutex<Option<CommandChild>>,
 }
 
@@ -17,6 +24,7 @@ impl Default for FlashJobState {
     fn default() -> Self {
         Self {
             current_job_id: AtomicU64::new(0),
+            active_control: Mutex::new(None),
             active_child: Mutex::new(None),
         }
     }
@@ -63,17 +71,32 @@ fn send_flash_command(state: &State<'_, FlashJobState>, cmd: &[u8]) -> Result<()
 
 #[tauri::command]
 async fn pause_flash(state: State<'_, FlashJobState>) -> Result<(), String> {
+    if let Ok(guard) = state.active_control.lock() {
+        if let Some(ref control) = *guard {
+            control.request_pause();
+        }
+    }
     send_flash_command(&state, b"pause\n")
 }
 
 #[tauri::command]
 async fn resume_flash(state: State<'_, FlashJobState>) -> Result<(), String> {
+    if let Ok(guard) = state.active_control.lock() {
+        if let Some(ref control) = *guard {
+            control.request_resume();
+        }
+    }
     send_flash_command(&state, b"resume\n")
 }
 
 #[tauri::command]
 async fn abort_flash(state: State<'_, FlashJobState>) -> Result<(), String> {
     state.current_job_id.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = state.active_control.lock() {
+        if let Some(control) = guard.take() {
+            control.request_abort();
+        }
+    }
     let child = state
         .active_child
         .lock()
@@ -94,16 +117,127 @@ async fn start_flash(
     app: tauri::AppHandle,
     state: State<'_, FlashJobState>,
     request: FlashRequest,
+    on_progress: Channel<FlashProgressEvent>,
 ) -> Result<(), String> {
-    let payload =
-        serde_json::to_string(&request).map_err(|e| format!("serialize flash request: {e}"))?;
-
     let job_id = state.current_job_id.fetch_add(1, Ordering::SeqCst) + 1;
+
+    if let Ok(mut guard) = state.active_control.lock() {
+        if let Some(prev) = guard.take() {
+            prev.request_abort();
+        }
+    }
     if let Ok(mut guard) = state.active_child.lock() {
         if let Some(prev) = guard.take() {
             let _ = prev.kill();
         }
     }
+
+    let control = Arc::new(DownloadControl::new());
+    if let Ok(mut guard) = state.active_control.lock() {
+        *guard = Some(Arc::clone(&control));
+    }
+
+    let emit_progress: Arc<dyn Fn(FlashProgressEvent) + Send + Sync> = {
+        let channel = on_progress.clone();
+        Arc::new(move |ev: FlashProgressEvent| {
+            let _ = channel.send(ev);
+        })
+    };
+
+    emit_progress(FlashProgressEvent {
+        phase: FlashPhase::Preparing,
+        bytes_processed: 0,
+        total_bytes: 0,
+        speed_mbps: 0.0,
+        message: Some("Validating target USB device".to_string()),
+    });
+
+    let safe_drives = list_drives(app.clone()).await?;
+    let target = safe_drives
+        .iter()
+        .find(|d| d.device_path.eq_ignore_ascii_case(&request.target_device_path))
+        .ok_or_else(|| {
+            let msg = format!(
+                "Target drive '{}' is not a valid removable USB/SD drive",
+                request.target_device_path
+            );
+            emit_progress(FlashProgressEvent {
+                phase: FlashPhase::Failed,
+                bytes_processed: 0,
+                total_bytes: 0,
+                speed_mbps: 0.0,
+                message: Some(msg.clone()),
+            });
+            msg
+        })?;
+    if let Err(err) = validate_target_drive(target) {
+        let msg = err.to_string();
+        emit_progress(FlashProgressEvent {
+            phase: FlashPhase::Failed,
+            bytes_processed: 0,
+            total_bytes: 0,
+            speed_mbps: 0.0,
+            message: Some(msg.clone()),
+        });
+        return Err(msg);
+    }
+
+    let sidecar_request = match &request.source {
+        ImageSource::LocalFile { .. } => request,
+        ImageSource::CatalogUrl {
+            url,
+            mirror_url,
+            sha256,
+        } => {
+            let expected = request.expected_sha256.as_deref().or(sha256.as_deref());
+            match downloader::download_and_verify_to_cache(
+                url,
+                mirror_url.as_deref(),
+                expected,
+                Arc::clone(&control),
+                Arc::clone(&emit_progress),
+            )
+            .await
+            {
+                Ok(downloaded) => FlashRequest {
+                    source: ImageSource::LocalFile {
+                        path: downloaded.path.to_string_lossy().to_string(),
+                        skip_pre_verify: true,
+                    },
+                    target_device_path: request.target_device_path,
+                    expected_sha256: Some(downloaded.sha256),
+                    verify_after_write: request.verify_after_write,
+                    eject_after_write: request.eject_after_write,
+                },
+                Err(msg) => {
+                    let is_current = state.current_job_id.load(Ordering::SeqCst) == job_id;
+                    if is_current {
+                        if let Ok(mut guard) = state.active_control.lock() {
+                            *guard = None;
+                        }
+                    }
+                    if !is_current || control.is_cancelled() {
+                        return Ok(());
+                    }
+                    emit_progress(FlashProgressEvent {
+                        phase: FlashPhase::Failed,
+                        bytes_processed: 0,
+                        total_bytes: 0,
+                        speed_mbps: 0.0,
+                        message: Some(msg.clone()),
+                    });
+                    return Err(msg);
+                }
+            }
+        }
+    };
+
+    if state.current_job_id.load(Ordering::SeqCst) != job_id || control.is_cancelled() {
+        return Ok(());
+    }
+
+    let payload = serde_json::to_string(&sidecar_request)
+        .map_err(|e| format!("serialize flash request: {e}"))?;
 
     let (mut rx, child) = app
         .shell()
@@ -136,7 +270,7 @@ async fn start_flash(
                                 last_failed_message = Some(msg.clone());
                             }
                         }
-                        let _ = app.emit("flash-progress", progress);
+                        emit_progress(progress);
                     }
                 }
             }
@@ -157,6 +291,9 @@ async fn start_flash(
     }
 
     if state.current_job_id.load(Ordering::SeqCst) == job_id {
+        if let Ok(mut guard) = state.active_control.lock() {
+            *guard = None;
+        }
         if let Ok(mut guard) = state.active_child.lock() {
             *guard = None;
         }
@@ -175,16 +312,13 @@ async fn start_flash(
             }
         });
         if !had_failed_event {
-            let _ = app.emit(
-                "flash-progress",
-                FlashProgressEvent {
-                    phase: FlashPhase::Failed,
-                    bytes_processed: 0,
-                    total_bytes: 0,
-                    speed_mbps: 0.0,
-                    message: Some(msg.clone()),
-                },
-            );
+            emit_progress(FlashProgressEvent {
+                phase: FlashPhase::Failed,
+                bytes_processed: 0,
+                total_bytes: 0,
+                speed_mbps: 0.0,
+                message: Some(msg.clone()),
+            });
         }
         return Err(msg);
     }

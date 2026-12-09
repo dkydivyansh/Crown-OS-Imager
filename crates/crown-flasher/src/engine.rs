@@ -157,6 +157,7 @@ fn hash_file_with_progress(
 fn prepare_local_file(
     path: &str,
     expected_sha256: Option<&str>,
+    skip_pre_verify: bool,
     control: &JobControl,
     emit: &mut dyn FnMut(FlashProgressEvent),
 ) -> Result<(File, u64, Option<String>), PlatformError> {
@@ -164,6 +165,14 @@ fn prepare_local_file(
     let total = file.metadata()?.len();
     if total == 0 {
         return Err(PlatformError::Other("Selected image file is empty".to_string()));
+    }
+
+    if skip_pre_verify {
+        let normalized = expected_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        return Ok((file, total, normalized));
     }
 
     let computed = hash_file_with_progress(
@@ -188,11 +197,14 @@ fn prepare_local_file(
 }
 
 fn build_http1_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, PlatformError> {
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .user_agent("Crown-OS-Imager/0.1")
         .http1_only()
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(12));
+    if timeout_secs > 0 {
+        builder = builder.timeout(Duration::from_secs(timeout_secs));
+    }
+    builder
         .build()
         .map_err(|e| PlatformError::Other(format!("Failed to build HTTP client: {e}")))
 }
@@ -989,9 +1001,16 @@ pub fn execute_flash_pipeline(
     validate_target_drive(target).map_err(|e| PlatformError::Other(e.to_string()))?;
 
     let (mut image_file, image_size, verified_sha) = match &req.source {
-        ImageSource::LocalFile { path } => {
-            prepare_local_file(path, req.expected_sha256.as_deref(), control, emit)?
-        }
+        ImageSource::LocalFile {
+            path,
+            skip_pre_verify,
+        } => prepare_local_file(
+            path,
+            req.expected_sha256.as_deref(),
+            *skip_pre_verify,
+            control,
+            emit,
+        )?,
         ImageSource::CatalogUrl {
             url,
             mirror_url,
