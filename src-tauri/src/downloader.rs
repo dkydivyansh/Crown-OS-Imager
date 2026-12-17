@@ -181,7 +181,11 @@ fn parse_content_range_total(header_val: Option<&reqwest::header::HeaderValue>) 
 }
 
 fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    let text = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let text = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
     text.parse::<u64>().ok().map(|s| s.clamp(2, 45))
 }
 
@@ -194,7 +198,11 @@ struct ProbeMetadata {
     bytes_per_sec: f64,
 }
 
-async fn benchmark_url(client: reqwest::Client, url: String, label: &'static str) -> Option<ProbeMetadata> {
+async fn benchmark_url(
+    client: reqwest::Client,
+    url: String,
+    label: &'static str,
+) -> Option<ProbeMetadata> {
     let sample_end = SPEED_PROBE_BYTES - 1;
     let start = Instant::now();
     let mut resp = client
@@ -316,7 +324,10 @@ async fn select_ordered_sources(
 
 enum SliceOutcome {
     Complete,
-    Yielded { next_start: u64, cooldown_secs: Option<u64> },
+    Yielded {
+        next_start: u64,
+        cooldown_secs: Option<u64>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -431,7 +442,8 @@ async fn download_slice_resilient(
                 return Err("Download aborted".to_string());
             }
             if control.is_paused() || throttle_signal.load(Ordering::Relaxed) {
-                flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded).await?;
+                flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded)
+                    .await?;
                 return Ok(SliceOutcome::Yielded {
                     next_start: current_start,
                     cooldown_secs: None,
@@ -464,12 +476,18 @@ async fn download_slice_resilient(
                     if local_buf.len() >= CHUNK_FLUSH_BYTES
                         || current_start + (local_buf.len() as u64) > end_inclusive
                     {
-                        flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded)
-                            .await?;
+                        flush_buf_to_path(
+                            part_path,
+                            &mut local_buf,
+                            &mut current_start,
+                            downloaded,
+                        )
+                        .await?;
                     }
                 }
                 Ok(Ok(None)) => {
-                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded).await?;
+                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded)
+                        .await?;
                     if current_start <= end_inclusive {
                         stream_err = Some(format!(
                             "Connection closed early ({current_start}/{end_inclusive} bytes)"
@@ -478,12 +496,14 @@ async fn download_slice_resilient(
                     break;
                 }
                 Ok(Err(e)) => {
-                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded).await?;
+                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded)
+                        .await?;
                     stream_err = Some(format!("Stream interrupted: {e}"));
                     break;
                 }
                 Err(_) => {
-                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded).await?;
+                    flush_buf_to_path(part_path, &mut local_buf, &mut current_start, downloaded)
+                        .await?;
                     stream_err = Some("Connection stalled during chunk download".to_string());
                     break;
                 }
@@ -934,10 +954,7 @@ async fn download_single_stream(
             } else {
                 None
             };
-            last_err = format!(
-                "Download server returned HTTP {}",
-                resp.status().as_u16()
-            );
+            last_err = format!("Download server returned HTTP {}", resp.status().as_u16());
             retries += 1;
             if retries >= MAX_SLICE_RETRIES {
                 return Err(last_err);
@@ -1084,8 +1101,8 @@ async fn hash_file_with_progress(
         });
 
         let mut hasher = Sha256::new();
-        let mut reader =
-            File::open(&path).map_err(|e| format!("Failed reading cached image for verification: {e}"))?;
+        let mut reader = File::open(&path)
+            .map_err(|e| format!("Failed reading cached image for verification: {e}"))?;
         let mut buf = vec![0u8; 2 * 1024 * 1024];
         let mut hashed = 0u64;
         let mut last_bytes = 0u64;
@@ -1174,8 +1191,7 @@ pub async fn download_and_verify_to_cache(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
 
-    let (cache_dir, cache_path, part_path) =
-        cache_paths_for_image(url, expected_norm.as_deref())?;
+    let (cache_dir, cache_path, part_path) = cache_paths_for_image(url, expected_norm.as_deref())?;
 
     if let Some(ref norm) = expected_norm {
         if let Ok(meta) = fs::metadata(&cache_path) {
@@ -1245,8 +1261,14 @@ pub async fn download_and_verify_to_cache(
 
     let final_size = match sources.first() {
         Some(meta) if meta.supports_ranges && meta.total_bytes >= MULTIPART_THRESHOLD_BYTES => {
-            download_multipart(&sources, meta.total_bytes, &part_path, &control, emit.as_ref())
-                .await?;
+            download_multipart(
+                &sources,
+                meta.total_bytes,
+                &part_path,
+                &control,
+                emit.as_ref(),
+            )
+            .await?;
             meta.total_bytes
         }
         Some(meta) => {
@@ -1373,7 +1395,8 @@ mod tests {
                             let req_str = String::from_utf8_lossy(&buf[..n]);
                             let idx = reqs.fetch_add(1, Ordering::SeqCst);
 
-                            let Some((start, end)) = parse_range_header(&req_str, data.len()) else {
+                            let Some((start, end)) = parse_range_header(&req_str, data.len())
+                            else {
                                 let hdr = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
                                     data.len()

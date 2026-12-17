@@ -228,7 +228,8 @@ fn scan_volumes() -> VolumeInventory {
         let volume_with_slash = from_wide_nul(&vol_buf);
         let volume_no_slash = volume_with_slash.trim_end_matches('\\').to_string();
 
-        if let Ok(h) = open_device_handle(&volume_no_slash, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 0)
+        if let Ok(h) =
+            open_device_handle(&volume_no_slash, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 0)
         {
             if let Some(disk_num) = query_device_number(h.as_raw()) {
                 volume_guids_by_disk
@@ -485,7 +486,8 @@ pub fn run_elevated_flash(
     let exe_path = std::env::current_exe()?;
     let exe_str = exe_path.to_string_lossy().to_string();
     let hex_req = hex::encode(raw_request_json.as_bytes());
-    let params = format!("flash-elevated {hex_req} --pipe {pipe_name} --ctrl-pipe {ctrl_pipe_name}");
+    let params =
+        format!("flash-elevated {hex_req} --pipe {pipe_name} --ctrl-pipe {ctrl_pipe_name}");
 
     let wide_verb = to_wide("runas");
     let wide_file = to_wide(&exe_str);
@@ -700,12 +702,16 @@ pub fn write_and_verify_device(
     emit: &mut dyn FnMut(FlashProgressEvent),
 ) -> Result<(), PlatformError> {
     let disk_index = parse_physical_drive_index(device_path).ok_or_else(|| {
-        PlatformError::Other(format!("Invalid Windows physical drive path '{device_path}'"))
+        PlatformError::Other(format!(
+            "Invalid Windows physical drive path '{device_path}'"
+        ))
     })?;
 
     let inventory = scan_volumes();
     let probe = probe_physical_disk(disk_index, &inventory).ok_or_else(|| {
-        PlatformError::Other(format!("Target drive '{device_path}' is no longer connected"))
+        PlatformError::Other(format!(
+            "Target drive '{device_path}' is no longer connected"
+        ))
     })?;
 
     crown_core::validate_target_drive(&probe.info)

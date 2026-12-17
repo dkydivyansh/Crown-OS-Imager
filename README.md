@@ -61,11 +61,11 @@ npm run tauri:build
 
 ## Project Status
 
-- **v0.1.0 (Current)**: Workspace architecture, `crown-core` catalog/drive-safety/SHA-256 primitives, `crown-flasher` sidecar CLI contract, Tauri v2 shell, and complete 4-step desktop UI with simulated deployment telemetry.
+- **v0.1.0 (Current)**: Full Windows flashing pipeline (`SetupAPI` / `IOCTL_STORAGE_QUERY_PROPERTY` USB isolation, raw block writer, disk layout reset, SHA-256 verification), resilient multi-part downloader with local ISO cache, live remote manifest via Cloudflare Workers, and automated Windows `.msi` / `.exe` release workflow.
 - **Upcoming**:
-  - Platform USB enumeration (`SetupAPI` / `IOCTL_STORAGE_QUERY_PROPERTY` on Windows; `diskutil` / `IOKit` on macOS).
-  - Elevated raw block writer, read-back SHA-256 verification, and hardware ejection in `crown-flasher`.
-  - Live CDN `catalog.json` fetching, streaming decompression (`.iso`, `.xz`, `.zst`), and local ISO caching.
+  - macOS USB enumeration (`diskutil` / `IOKit`) and elevated flashing support in `crown-flasher`.
+  - Streaming compressed image decompression (`.xz`, `.zst`) during download/write.
+  - Code-signed Windows & macOS release artifacts.
 
 ---
 

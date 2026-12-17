@@ -21,8 +21,7 @@ pub fn is_elevated() -> bool {
 
 pub fn run_elevated_flash() -> Result<i32, PlatformError> {
     Err(PlatformError::Unsupported(
-        "macOS privilege escalation and flashing are not implemented yet (see TODO.md)"
-            .to_string(),
+        "macOS privilege escalation and flashing are not implemented yet (see TODO.md)".to_string(),
     ))
 }
 

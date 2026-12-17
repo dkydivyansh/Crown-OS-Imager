@@ -155,7 +155,10 @@ async fn start_flash(
     let safe_drives = list_drives(app.clone()).await?;
     let target = safe_drives
         .iter()
-        .find(|d| d.device_path.eq_ignore_ascii_case(&request.target_device_path))
+        .find(|d| {
+            d.device_path
+                .eq_ignore_ascii_case(&request.target_device_path)
+        })
         .ok_or_else(|| {
             let msg = format!(
                 "Target drive '{}' is not a valid removable USB/SD drive",

@@ -1,5 +1,7 @@
 use crate::platform::{self, PlatformError};
-use crown_core::{validate_target_drive, FlashPhase, FlashProgressEvent, FlashRequest, ImageSource};
+use crown_core::{
+    validate_target_drive, FlashPhase, FlashProgressEvent, FlashRequest, ImageSource,
+};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -164,7 +166,9 @@ fn prepare_local_file(
     let file = File::open(path)?;
     let total = file.metadata()?.len();
     if total == 0 {
-        return Err(PlatformError::Other("Selected image file is empty".to_string()));
+        return Err(PlatformError::Other(
+            "Selected image file is empty".to_string(),
+        ));
     }
 
     if skip_pre_verify {
@@ -384,7 +388,8 @@ fn download_range_chunk(
         if control.is_paused() {
             writer.flush()?;
             if chunk_written < *committed_for_chunk {
-                downloaded_counter.fetch_sub(*committed_for_chunk - chunk_written, Ordering::Relaxed);
+                downloaded_counter
+                    .fetch_sub(*committed_for_chunk - chunk_written, Ordering::Relaxed);
                 *committed_for_chunk = chunk_written;
             }
             return Ok(ChunkOutcome::Paused {
@@ -574,7 +579,9 @@ fn download_multipart(
                                     && !ctrl.is_cancelled()
                                     && !ctrl.is_paused()
                                 {
-                                    thread::sleep(Duration::from_millis(250 * (attempt as u64 + 1)));
+                                    thread::sleep(Duration::from_millis(
+                                        250 * (attempt as u64 + 1),
+                                    ));
                                 }
                             }
                         }
@@ -677,7 +684,10 @@ fn download_single_stream(
     }
 
     let mut total = response.content_length().unwrap_or(0);
-    let mut writer = Some(BufWriter::with_capacity(4 * IO_BUFFER_BYTES, File::create(temp_path)?));
+    let mut writer = Some(BufWriter::with_capacity(
+        4 * IO_BUFFER_BYTES,
+        File::create(temp_path)?,
+    ));
     let mut buf = vec![0u8; 512 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_bytes: u64 = 0;
@@ -843,8 +853,7 @@ fn download_catalog_image(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
 
-    let (cache_dir, cache_path, part_path) =
-        cache_paths_for_image(url, expected_norm.as_deref())?;
+    let (cache_dir, cache_path, part_path) = cache_paths_for_image(url, expected_norm.as_deref())?;
 
     if let Some(ref norm) = expected_norm {
         if let Ok(meta) = fs::metadata(&cache_path) {
@@ -920,30 +929,26 @@ fn download_catalog_image(
             )?;
             meta.total_bytes
         }
-        Some(meta) => {
-            download_single_stream(
-                &meta.final_url,
-                meta.supports_ranges,
-                &part_path,
-                control,
-                emit,
-            )?
-        }
-        None => {
-            match download_single_stream(url, false, &part_path, control, emit) {
-                Ok(sz) => sz,
-                Err(primary_err) => {
-                    if control.is_cancelled() {
-                        return Err(primary_err);
-                    }
-                    if let Some(m) = mirror_url.map(str::trim).filter(|u| !u.is_empty()) {
-                        download_single_stream(m, false, &part_path, control, emit)?
-                    } else {
-                        return Err(primary_err);
-                    }
+        Some(meta) => download_single_stream(
+            &meta.final_url,
+            meta.supports_ranges,
+            &part_path,
+            control,
+            emit,
+        )?,
+        None => match download_single_stream(url, false, &part_path, control, emit) {
+            Ok(sz) => sz,
+            Err(primary_err) => {
+                if control.is_cancelled() {
+                    return Err(primary_err);
+                }
+                if let Some(m) = mirror_url.map(str::trim).filter(|u| !u.is_empty()) {
+                    download_single_stream(m, false, &part_path, control, emit)?
+                } else {
+                    return Err(primary_err);
                 }
             }
-        }
+        },
     };
 
     let computed = hash_file_with_progress(
