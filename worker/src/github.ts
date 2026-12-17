@@ -1,4 +1,10 @@
+import { normalizeLatestInstaller } from "./storage.ts";
 import type {
+	InstallerArch,
+	InstallerArtifact,
+	InstallerFormat,
+	InstallerPlatform,
+	LatestInstallerPayload,
 	LinkProbeResult,
 	ParsedReleaseCandidate,
 	ReleaseChannel,
@@ -9,6 +15,7 @@ import type {
 interface GitHubAsset {
 	name: string;
 	browser_download_url: string;
+	size?: number;
 }
 
 interface GitHubRelease {
@@ -343,6 +350,204 @@ export async function parseGitHubReleases(
 			};
 		}),
 	);
+}
+
+export function parseSha256Sums(text: string): Map<string, string> {
+	const hashes = new Map<string, string>();
+	for (const line of text.split(/\r?\n/)) {
+		const match = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(line.trim());
+		if (!match?.[1] || !match[2]) continue;
+		const fileName = match[2].split(/[/\\]/).pop() ?? match[2];
+		hashes.set(fileName, match[1].toLowerCase());
+	}
+	return hashes;
+}
+
+function detectInstallerArtifactMeta(fileName: string): {
+	platform: InstallerPlatform;
+	arch: InstallerArch;
+	format: InstallerFormat;
+} | null {
+	const lower = fileName.toLowerCase();
+	if (lower.endsWith(".sha256") || lower.endsWith(".sig")) return null;
+
+	const arch: InstallerArch =
+		lower.includes("arm64") || lower.includes("aarch64") ? "arm64" : "x86_64";
+
+	if (lower.endsWith(".exe")) return { platform: "windows", arch, format: "exe" };
+	if (lower.endsWith(".msi")) return { platform: "windows", arch, format: "msi" };
+	if (lower.endsWith(".dmg")) return { platform: "macos", arch, format: "dmg" };
+	if (lower.endsWith(".appimage")) return { platform: "linux", arch, format: "appimage" };
+	if (lower.endsWith(".deb")) return { platform: "linux", arch, format: "deb" };
+	return null;
+}
+
+export function parseExpandedAssetsHtml(html: string): GitHubAsset[] {
+	const assets: GitHubAsset[] = [];
+	const seen = new Set<string>();
+	const hrefRegex = /href="([^"]+\/releases\/download\/[^"]+)"/gi;
+	let match: RegExpExecArray | null;
+	while ((match = hrefRegex.exec(html)) !== null) {
+		const rawHref = match[1]?.trim();
+		if (!rawHref) continue;
+		const url = rawHref.startsWith("http") ? rawHref : `https://github.com${rawHref}`;
+		if (seen.has(url)) continue;
+		seen.add(url);
+		const fileName = decodeURIComponent(url.split("/").pop() ?? "");
+		if (!fileName) continue;
+		assets.push({ name: fileName, browser_download_url: url });
+	}
+	return assets;
+}
+
+async function fetchLatestImagerReleaseFromAtom(repo: string): Promise<GitHubRelease | null> {
+	const atomRes = await fetch(`https://github.com/${repo}/releases.atom`, {
+		headers: { "User-Agent": "Crown-OS-Imager-Worker/1.0" },
+	});
+	if (!atomRes.ok) return null;
+	const xml = await atomRes.text();
+	const entryMatch = /<entry>([\s\S]*?)<\/entry>/i.exec(xml);
+	if (!entryMatch?.[1]) return null;
+
+	const block = entryMatch[1];
+	const hrefMatch = /<link[^>]+href="([^"]+)"/i.exec(block);
+	const releaseUrl = hrefMatch?.[1]?.trim() ?? "";
+	const tag = decodeHtmlEntities(releaseUrl.split("/").pop() ?? "").trim();
+	if (!tag) return null;
+
+	const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(block);
+	const updatedMatch = /<updated[^>]*>([\s\S]*?)<\/updated>/i.exec(block);
+	const contentMatch = /<content[^>]*>([\s\S]*?)<\/content>/i.exec(block);
+
+	const expandedRes = await fetch(
+		`https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`,
+		{ headers: { "User-Agent": "Crown-OS-Imager-Worker/1.0" } },
+	);
+	const assets = expandedRes.ok ? parseExpandedAssetsHtml(await expandedRes.text()) : [];
+	const updated = decodeHtmlEntities(updatedMatch?.[1] ?? "").trim() || new Date().toISOString();
+
+	return {
+		tag_name: tag,
+		name: decodeHtmlEntities(titleMatch?.[1] ?? "").trim() || tag,
+		body: decodeHtmlEntities(contentMatch?.[1] ?? ""),
+		draft: false,
+		prerelease: /alpha|beta|rc|test/i.test(tag),
+		published_at: updated,
+		created_at: updated,
+		html_url: releaseUrl || `https://github.com/${repo}/releases/tag/${tag}`,
+		assets,
+	};
+}
+
+export async function fetchLatestImagerRelease(
+	repo: string,
+	githubToken?: string,
+	includePrerelease = false,
+): Promise<LatestInstallerPayload | null> {
+	const headers: Record<string, string> = {
+		Accept: "application/vnd.github+json",
+		"User-Agent": "Crown-OS-Imager-Worker/1.0",
+	};
+	if (githubToken?.trim()) {
+		headers["Authorization"] = `Bearer ${githubToken.trim()}`;
+	}
+
+	let release: GitHubRelease | null = null;
+	let rateLimited = false;
+	if (!includePrerelease) {
+		const latestRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+			headers,
+		});
+		if (latestRes.ok) {
+			release = await latestRes.json<GitHubRelease>();
+		} else if (latestRes.status === 403 || latestRes.status === 429) {
+			rateLimited = true;
+		} else if (latestRes.status !== 404) {
+			throw new Error(`GitHub API returned HTTP ${latestRes.status}`);
+		}
+	}
+
+	if (!release && !rateLimited) {
+		const listRes = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, {
+			headers,
+		});
+		if (listRes.ok) {
+			const releases = await listRes.json<GitHubRelease[]>();
+			release =
+				releases.find((r) => !r.draft && (includePrerelease || !r.prerelease)) ??
+				releases.find((r) => !r.draft) ??
+				null;
+		} else if (listRes.status === 403 || listRes.status === 429) {
+			rateLimited = true;
+		} else {
+			throw new Error(`GitHub API returned HTTP ${listRes.status}`);
+		}
+	}
+
+	if (!release && rateLimited) {
+		release = await fetchLatestImagerReleaseFromAtom(repo);
+	}
+
+	if (!release) return null;
+
+	const assets = release.assets ?? [];
+	const shaMap = parseSha256Sums(release.body ?? "");
+
+	const sumsAsset = assets.find((a) => a.name.toUpperCase() === "SHA256SUMS");
+	if (sumsAsset) {
+		try {
+			const res = await fetch(sumsAsset.browser_download_url, {
+				headers: { "User-Agent": "Crown-OS-Imager-Worker/1.0" },
+			});
+			if (res.ok) {
+				const parsed = parseSha256Sums((await res.text()).slice(0, 16384));
+				for (const [k, v] of parsed) shaMap.set(k, v);
+			}
+		} catch {}
+	}
+
+	const installerEntries = assets
+		.map((asset) => {
+			const meta = detectInstallerArtifactMeta(asset.name);
+			return meta ? { asset, meta } : null;
+		})
+		.filter(
+			(
+				item,
+			): item is {
+				asset: GitHubAsset;
+				meta: NonNullable<ReturnType<typeof detectInstallerArtifactMeta>>;
+			} => item !== null,
+		);
+
+	const artifacts: InstallerArtifact[] = await Promise.all(
+		installerEntries.map(async ({ asset, meta }) => {
+			const sidecarSha = assets.find((a) => a.name === `${asset.name}.sha256`);
+			let sha256 = shaMap.get(asset.name) ?? "";
+			if (!sha256 && sidecarSha) {
+				sha256 = await fetchSha256FromUrls([sidecarSha.browser_download_url]);
+			}
+			return {
+				platform: meta.platform,
+				arch: meta.arch,
+				format: meta.format,
+				fileName: asset.name,
+				url: asset.browser_download_url,
+				sha256,
+				sha256Url: sidecarSha?.browser_download_url ?? sumsAsset?.browser_download_url ?? null,
+				sizeBytes: typeof asset.size === "number" && asset.size > 0 ? asset.size : null,
+			};
+		}),
+	);
+
+	return normalizeLatestInstaller({
+		tag: release.tag_name,
+		version: release.tag_name.replace(/^v/i, ""),
+		prerelease: release.prerelease,
+		releaseUrl: release.html_url,
+		publishedAt: release.published_at || release.created_at,
+		artifacts,
+	});
 }
 
 export async function verifyReleaseLinks(input: {

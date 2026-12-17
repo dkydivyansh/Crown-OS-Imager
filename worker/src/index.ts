@@ -14,22 +14,26 @@ import {
 	verifyEmailOtp,
 	verifyStoredToken,
 } from "./auth.ts";
-import { parseGitHubReleases, verifyReleaseLinks } from "./github.ts";
+import { fetchLatestImagerRelease, parseGitHubReleases, verifyReleaseLinks } from "./github.ts";
 import {
 	getAdminState,
 	getDrafts,
+	getLatestInstaller,
 	getLauncherSettings,
 	getPublicManifest,
 	getReleases,
 	getRevisions,
+	normalizeLatestInstaller,
 	publishManifest,
 	recordRevision,
 	saveDrafts,
+	saveLatestInstaller,
 } from "./storage.ts";
 import type {
 	AuthConfig,
 	AuthSession,
 	BootstrapStatus,
+	InstallerArtifact,
 	LauncherSettings,
 	ReleaseChannel,
 	ReleaseEntry,
@@ -68,6 +72,22 @@ function withCors(response: Response): Response {
 	headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
 	headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
 	return new Response(response.body, { status: response.status, headers });
+}
+
+function publicCachedJson(request: Request, data: unknown): Response {
+	return withCors(
+		request.method === "HEAD"
+			? new Response(null, {
+					status: 200,
+					headers: {
+						"Content-Type": "application/json; charset=utf-8",
+						"Cache-Control": "public, max-age=60",
+					},
+				})
+			: json(data, 200, {
+					"Cache-Control": "public, max-age=60",
+				}),
+	);
 }
 
 function validateReleaseEntry(entry: ReleaseEntry): string | null {
@@ -121,6 +141,66 @@ async function requireAdminSession(
 	return { session: result.session, response: null };
 }
 
+async function handleSaveInstallerUpdate(request: Request): Promise<Response> {
+	const body = await request.json<{
+		version?: string;
+		tag?: string;
+		prerelease?: boolean;
+		releaseUrl?: string;
+		publishedAt?: string | null;
+		artifacts?: InstallerArtifact[];
+		syncLauncher?: boolean;
+	}>();
+	const tag = String(body.tag ?? "").trim();
+	const version = String(body.version ?? tag.replace(/^v/i, "")).trim();
+	const releaseUrl =
+		String(body.releaseUrl ?? "").trim() ||
+		`https://github.com/${env.IMAGER_GITHUB_REPO}/releases/tag/${tag}`;
+	const artifacts = Array.isArray(body.artifacts) ? body.artifacts : [];
+	if (!tag || !version) {
+		return json({ error: "Release tag and version are required" }, 400);
+	}
+	if (!artifacts.length) {
+		return json({ error: "At least one installer artifact is required" }, 400);
+	}
+	for (const artifact of artifacts) {
+		if (!artifact.url || !/^https?:\/\/.+/i.test(artifact.url)) {
+			return json({ error: "Each installer artifact requires a valid URL" }, 400);
+		}
+		if (artifact.sha256 && !/^[0-9a-fA-F]{64}$/.test(artifact.sha256.trim())) {
+			return json({ error: "Artifact sha256 must be 64 hex characters" }, 400);
+		}
+	}
+
+	const installer = await saveLatestInstaller(
+		env.MANIFEST_KV,
+		normalizeLatestInstaller({
+			version,
+			tag,
+			prerelease: body.prerelease,
+			releaseUrl,
+			publishedAt: body.publishedAt ?? new Date().toISOString(),
+			artifacts,
+		}),
+	);
+
+	let manifest = undefined;
+	if (body.syncLauncher !== false) {
+		const [prevLauncher, releases] = await Promise.all([
+			getLauncherSettings(env.MANIFEST_KV),
+			getReleases(env.MANIFEST_KV),
+		]);
+		const nextLauncher: LauncherSettings = {
+			...prevLauncher,
+			latestAppVersion: installer.version,
+			updateUrl: `https://github.com/${env.IMAGER_GITHUB_REPO}/releases/latest`,
+		};
+		manifest = await publishManifest(env.MANIFEST_KV, nextLauncher, releases);
+	}
+
+	return json({ installer, manifest });
+}
+
 function normalizePath(pathname: string): string {
 	return pathname.length > 1 ? pathname.replace(/\/+$/, "") || "/" : pathname;
 }
@@ -139,8 +219,62 @@ function resolveSameOriginRedirect(
 	}
 }
 
+async function pollGitHubReleasesBackground(targetTag?: string): Promise<void> {
+	const attempts = 4;
+	const intervalMs = 15_000;
+	const githubToken = optionalEnvSecret("GITHUB_TOKEN");
+
+	for (let i = 0; i < attempts; i++) {
+		try {
+			const [launcher, releases, drafts] = await Promise.all([
+				getLauncherSettings(env.MANIFEST_KV),
+				getReleases(env.MANIFEST_KV),
+				getDrafts(env.MANIFEST_KV),
+			]);
+			const publishedMap = new Map(releases.map((r) => [r.tag, r]));
+			const candidates = await parseGitHubReleases(env.GITHUB_REPO, publishedMap, githubToken);
+
+			const fresh = candidates.filter(
+				(c) =>
+					!c.alreadyPublished &&
+					/^https?:\/\/.+/i.test(c.entry.isoUrl) &&
+					(!targetTag || c.entry.tag === targetTag),
+			);
+
+			if (fresh.length > 0) {
+				const newest = fresh[0]!.entry;
+				if (launcher.autoPublishWebhook) {
+					await recordRevision(
+						env.MANIFEST_KV,
+						`Webhook poll publish ${newest.tag}`,
+						launcher,
+						releases,
+					);
+					const next = [newest, ...releases.filter((r) => r.tag !== newest.tag)];
+					await publishManifest(env.MANIFEST_KV, launcher, next);
+				} else {
+					const nextDrafts = [newest, ...drafts.filter((d) => d.tag !== newest.tag)];
+					await saveDrafts(env.MANIFEST_KV, nextDrafts);
+				}
+				return;
+			}
+		} catch (error) {
+			console.error(
+				JSON.stringify({
+					message: "webhook poll failed",
+					attempt: i + 1,
+					error: error instanceof Error ? error.message : "unknown",
+				}),
+			);
+		}
+		if (i < attempts - 1) {
+			await new Promise((resolve) => setTimeout(resolve, intervalMs));
+		}
+	}
+}
+
 export default {
-	async fetch(request: Request): Promise<Response> {
+	async fetch(request: Request, _env: unknown, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
 		const path = normalizePath(url.pathname);
 
@@ -149,7 +283,10 @@ export default {
 		}
 
 		try {
-			if ((request.method === "GET" || request.method === "HEAD") && (path === "/" || path === "/admin" || path === "/login")) {
+			if (
+				(request.method === "GET" || request.method === "HEAD") &&
+				(path === "/" || path === "/admin" || path === "/login")
+			) {
 				return new Response(request.method === "HEAD" ? null : ADMIN_HTML, {
 					status: 200,
 					headers: {
@@ -199,30 +336,60 @@ export default {
 
 			if ((request.method === "GET" || request.method === "HEAD") && path === "/manifest.json") {
 				const manifest = await getPublicManifest(env.MANIFEST_KV);
-				return withCors(
-					request.method === "HEAD"
-						? new Response(null, {
-								status: 200,
-								headers: {
-									"Content-Type": "application/json; charset=utf-8",
-									"Cache-Control": "public, max-age=60",
-								},
-							})
-						: json(manifest, 200, {
-								"Cache-Control": "public, max-age=60",
-							}),
-				);
+				return publicCachedJson(request, manifest);
 			}
 
-			if (request.method === "POST" && path === "/api/webhook/release") {
+			if (
+				(request.method === "GET" || request.method === "HEAD") &&
+				(path === "/installer/latest.json" || path === "/api/installer/latest")
+			) {
+				let latest = await getLatestInstaller(env.MANIFEST_KV);
+				if (!latest) {
+					const synced = await fetchLatestImagerRelease(
+						env.IMAGER_GITHUB_REPO,
+						optionalEnvSecret("GITHUB_TOKEN"),
+					);
+					if (synced) {
+						latest = await saveLatestInstaller(env.MANIFEST_KV, synced);
+					}
+				}
+				if (!latest) {
+					return withCors(json({ error: "No installer release published yet" }, 404));
+				}
+				return publicCachedJson(request, latest);
+			}
+
+			if (
+				(request.method === "GET" || request.method === "POST") &&
+				path === "/api/webhook/release"
+			) {
 				const token = extractBearerToken(request);
-				const authorized = await verifyStoredToken(env.MANIFEST_KV, "webhook", token);
-				if (!authorized) {
-					return json({ error: "Invalid webhook bearer token" }, 401);
+				if (token) {
+					const authorized = await verifyStoredToken(env.MANIFEST_KV, "webhook", token);
+					if (!authorized) {
+						return json({ error: "Invalid webhook bearer token" }, 401);
+					}
 				}
 
-				const body = await request.json<Partial<ReleaseEntry>>();
+				const body =
+					request.method === "POST"
+						? await request.json<Partial<ReleaseEntry>>().catch(() => ({}) as Partial<ReleaseEntry>)
+						: ({} as Partial<ReleaseEntry>);
 				const tag = String(body.tag ?? "").trim();
+
+				if (!token || (!body.isoUrl && !tag.toLowerCase().startsWith("repo-"))) {
+					ctx.waitUntil(pollGitHubReleasesBackground(tag || undefined));
+					return json(
+						{
+							status: "accepted",
+							message: `Webhook triggered; polling ${env.GITHUB_REPO} up to 4 time(s) (15s interval).`,
+							pollAttempts: 4,
+							pollIntervalSeconds: 15,
+						},
+						202,
+					);
+				}
+
 				const channel: ReleaseChannel = VALID_CHANNELS.includes(body.channel as ReleaseChannel)
 					? (body.channel as ReleaseChannel)
 					: "stable";
@@ -273,6 +440,24 @@ export default {
 				await saveDrafts(env.MANIFEST_KV, nextDrafts);
 				console.log(JSON.stringify({ message: "webhook staged draft release", tag: entry.tag }));
 				return json({ status: "draft", tag: entry.tag }, 202);
+			}
+
+			if (
+				(request.method === "POST" || request.method === "PUT") &&
+				path === "/api/webhook/installer"
+			) {
+				const token = extractBearerToken(request);
+				const authorized = token
+					? await verifyStoredToken(env.MANIFEST_KV, "webhook", token)
+					: false;
+				if (!authorized) {
+					return json({ error: "Unauthorized: valid Webhook Bearer Token required" }, 401);
+				}
+				const response = await handleSaveInstallerUpdate(request);
+				if (response.ok) {
+					console.log(JSON.stringify({ message: "webhook updated latest installer" }));
+				}
+				return response;
 			}
 
 			if (request.method === "GET" && path === "/api/admin/bootstrap-status") {
@@ -380,6 +565,26 @@ export default {
 						optionalEnvSecret("GITHUB_TOKEN"),
 					);
 					return json({ candidates });
+				}
+
+				if (request.method === "POST" && path === "/api/admin/sync-installer") {
+					const body = await request
+						.json<{ includePrerelease?: boolean }>()
+						.catch(() => ({ includePrerelease: false }));
+					const synced = await fetchLatestImagerRelease(
+						env.IMAGER_GITHUB_REPO,
+						optionalEnvSecret("GITHUB_TOKEN"),
+						Boolean(body.includePrerelease),
+					);
+					if (!synced) {
+						return json({ error: `No releases found for ${env.IMAGER_GITHUB_REPO}` }, 404);
+					}
+					const installer = await saveLatestInstaller(env.MANIFEST_KV, synced);
+					return json({ installer });
+				}
+
+				if (request.method === "PUT" && path === "/api/admin/installer") {
+					return handleSaveInstallerUpdate(request);
 				}
 
 				if (request.method === "POST" && path === "/api/admin/verify-release") {

@@ -3,7 +3,9 @@ import type {
 	AdminState,
 	AuthConfig,
 	AuthSession,
+	InstallerArtifact,
 	LauncherSettings,
+	LatestInstallerPayload,
 	ManifestPayload,
 	ReleaseEntry,
 	RevisionSnapshot,
@@ -14,6 +16,7 @@ const KEY_RELEASES = "config:releases";
 const KEY_DRAFTS = "config:drafts";
 const KEY_REVISIONS = "config:revisions";
 const KEY_PUBLIC_MANIFEST = "public:manifest";
+const KEY_PUBLIC_INSTALLER = "public:installer:latest";
 const MAX_REVISIONS = 15;
 
 export function defaultLauncherSettings(): LauncherSettings {
@@ -136,18 +139,71 @@ export async function getPublicManifest(kv: KVNamespace): Promise<ManifestPayloa
 	return publishManifest(kv, launcher, releases);
 }
 
+function pickPrimaryArtifact(artifacts: InstallerArtifact[]): InstallerArtifact | null {
+	return (
+		artifacts.find((a) => a.platform === "windows" && a.arch === "x86_64" && a.format === "exe") ??
+		artifacts.find((a) => a.platform === "windows" && a.arch === "x86_64" && a.format === "msi") ??
+		artifacts.find((a) => /^[0-9a-f]{64}$/i.test(a.sha256)) ??
+		artifacts[0] ??
+		null
+	);
+}
+
+export function normalizeLatestInstaller(input: {
+	version: string;
+	tag: string;
+	prerelease?: boolean;
+	releaseUrl: string;
+	publishedAt?: string | null;
+	artifacts: InstallerArtifact[];
+}): LatestInstallerPayload {
+	const artifacts = input.artifacts.map((a) => ({
+		...a,
+		sha256: a.sha256.trim().toLowerCase(),
+		sha256Url: a.sha256Url?.trim() || null,
+		sizeBytes: typeof a.sizeBytes === "number" && a.sizeBytes > 0 ? a.sizeBytes : null,
+	}));
+	const primary = pickPrimaryArtifact(artifacts);
+	return {
+		schemaVersion: 1,
+		updatedAt: new Date().toISOString(),
+		version: input.version.trim().replace(/^v/i, ""),
+		tag: input.tag.trim(),
+		prerelease: Boolean(input.prerelease),
+		releaseUrl: input.releaseUrl.trim(),
+		publishedAt: input.publishedAt ?? null,
+		installerUrl: primary?.url ?? null,
+		sha256: primary?.sha256 || null,
+		sha256Url: primary?.sha256Url ?? null,
+		artifacts,
+	};
+}
+
+export async function getLatestInstaller(kv: KVNamespace): Promise<LatestInstallerPayload | null> {
+	return kv.get<LatestInstallerPayload>(KEY_PUBLIC_INSTALLER, "json");
+}
+
+export async function saveLatestInstaller(
+	kv: KVNamespace,
+	payload: LatestInstallerPayload,
+): Promise<LatestInstallerPayload> {
+	await kv.put(KEY_PUBLIC_INSTALLER, JSON.stringify(payload));
+	return payload;
+}
+
 export async function getAdminState(
 	kv: KVNamespace,
 	session: AuthSession,
 	authDefaults?: Partial<AuthConfig>,
 ): Promise<AdminState> {
-	const [launcher, releases, drafts, revisions, tokens, auth] = await Promise.all([
+	const [launcher, releases, drafts, revisions, tokens, auth, installer] = await Promise.all([
 		getLauncherSettings(kv),
 		getReleases(kv),
 		getDrafts(kv),
 		getRevisions(kv),
 		getTokenStatus(kv),
 		getAuthConfig(kv, authDefaults),
+		getLatestInstaller(kv),
 	]);
-	return { launcher, releases, drafts, revisions, tokens, auth, session };
+	return { launcher, releases, drafts, revisions, tokens, auth, session, installer };
 }

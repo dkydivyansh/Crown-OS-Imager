@@ -90,6 +90,35 @@ export interface RevisionSnapshot {
 	releases: ReleaseEntry[];
 }
 
+export type InstallerPlatform = "windows" | "macos" | "linux";
+export type InstallerArch = "x86_64" | "arm64";
+export type InstallerFormat = "exe" | "msi" | "dmg" | "appimage" | "deb";
+
+export interface InstallerArtifact {
+	platform: InstallerPlatform;
+	arch: InstallerArch;
+	format: InstallerFormat;
+	fileName: string;
+	url: string;
+	sha256: string;
+	sha256Url: string | null;
+	sizeBytes: number | null;
+}
+
+export interface LatestInstallerPayload {
+	schemaVersion: number;
+	updatedAt: string;
+	version: string;
+	tag: string;
+	prerelease: boolean;
+	releaseUrl: string;
+	publishedAt: string | null;
+	installerUrl: string | null;
+	sha256: string | null;
+	sha256Url: string | null;
+	artifacts: InstallerArtifact[];
+}
+
 export interface AdminState {
 	launcher: LauncherSettings;
 	releases: ReleaseEntry[];
@@ -98,6 +127,7 @@ export interface AdminState {
 	tokens: TokenStatus;
 	auth: AuthConfig;
 	session: AuthSession;
+	installer: LatestInstallerPayload | null;
 }
 
 export interface ParsedReleaseCandidate {

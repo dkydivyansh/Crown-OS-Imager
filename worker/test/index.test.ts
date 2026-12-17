@@ -1,7 +1,13 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { verifyCloudflareAccessJwtWithKeys } from "../src/auth.ts";
-import { extractFromReleaseBody, inferChannel, parseAtomReleasesXml } from "../src/github.ts";
+import {
+	extractFromReleaseBody,
+	inferChannel,
+	parseAtomReleasesXml,
+	parseExpandedAssetsHtml,
+	parseSha256Sums,
+} from "../src/github.ts";
 
 describe("GitHub release body extraction", () => {
 	it("extracts isoUrl, mirrorUrl, gpgFingerprint, and highlights", () => {
@@ -59,6 +65,25 @@ The launcher works out of the box. Press Super+Space to open it.`;
 			highlights: "Faster boot.",
 		});
 		expect(parsed[0]?.shaUrls[0]).toContain("crownos-2026.11.25-x86_64.iso.sha256");
+	});
+
+	it("parses SHA256SUMS entries and GitHub expanded_assets links for Windows installers", () => {
+		const sums =
+			`${"b".repeat(64)}  crown-os-imager-0.1.0-x86_64-windows-setup.exe\n` +
+			`${"c".repeat(64)}  crown-os-imager-0.1.0-x86_64-windows.msi\n`;
+		const map = parseSha256Sums(sums);
+		expect(map.get("crown-os-imager-0.1.0-x86_64-windows-setup.exe")).toBe("b".repeat(64));
+		expect(map.get("crown-os-imager-0.1.0-x86_64-windows.msi")).toBe("c".repeat(64));
+
+		const html = `
+      <a href="/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe">exe</a>
+      <a href="/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/SHA256SUMS">SHA256SUMS</a>
+    `;
+		const parsedAssets = parseExpandedAssetsHtml(html);
+		expect(parsedAssets).toHaveLength(2);
+		expect(parsedAssets[0]?.browser_download_url).toBe(
+			"https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe",
+		);
 	});
 });
 
@@ -250,6 +275,98 @@ describe("Admin auth, token regeneration, webhook & manifest flow", () => {
 			ok: true,
 			mode: "cloudflare_access_otp",
 		});
+
+		const installerPayload = {
+			tag: "v0.1.0",
+			version: "0.1.0",
+			prerelease: false,
+			releaseUrl: "https://github.com/dkydivyansh/Crown-OS-Imager/releases/tag/v0.1.0",
+			syncLauncher: true,
+			artifacts: [
+				{
+					platform: "windows",
+					arch: "x86_64",
+					format: "msi",
+					fileName: "crown-os-imager-0.1.0-x86_64-windows.msi",
+					url: "https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows.msi",
+					sha256: "c".repeat(64),
+					sha256Url:
+						"https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows.msi.sha256",
+					sizeBytes: 12345678,
+				},
+				{
+					platform: "windows",
+					arch: "x86_64",
+					format: "exe",
+					fileName: "crown-os-imager-0.1.0-x86_64-windows-setup.exe",
+					url: "https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe",
+					sha256: "b".repeat(64),
+					sha256Url:
+						"https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe.sha256",
+					sizeBytes: 9876543,
+				},
+			],
+		};
+
+		const unauthWebhookInstaller = await SELF.fetch("https://example.com/api/webhook/installer", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(installerPayload),
+		});
+		expect(unauthWebhookInstaller.status).toBe(401);
+
+		const adminTokenOnWebhook = await SELF.fetch("https://example.com/api/webhook/installer", {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${newAdmin.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify(installerPayload),
+		});
+		expect(adminTokenOnWebhook.status).toBe(401);
+
+		const putInstaller = await SELF.fetch("https://example.com/api/webhook/installer", {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${newWebhook.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify(installerPayload),
+		});
+		expect(putInstaller.status).toBe(200);
+
+		const adminUpdateInstaller = await SELF.fetch("https://example.com/api/admin/installer", {
+			method: "PUT",
+			headers: {
+				Authorization: `Bearer ${newAdmin.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify(installerPayload),
+		});
+		expect(adminUpdateInstaller.status).toBe(200);
+
+		for (const endpoint of ["/installer/latest.json", "/api/installer/latest"]) {
+			const latestRes = await SELF.fetch(`https://example.com${endpoint}`);
+			expect(latestRes.status).toBe(200);
+			const latestJson = await latestRes.json<{
+				version: string;
+				tag: string;
+				installerUrl: string;
+				sha256: string;
+				sha256Url: string;
+				artifacts: Array<{ format: string }>;
+			}>();
+			expect(latestJson).toMatchObject({
+				version: "0.1.0",
+				tag: "v0.1.0",
+				installerUrl:
+					"https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe",
+				sha256: "b".repeat(64),
+				sha256Url:
+					"https://github.com/dkydivyansh/Crown-OS-Imager/releases/download/v0.1.0/crown-os-imager-0.1.0-x86_64-windows-setup.exe.sha256",
+			});
+			expect(latestJson.artifacts).toHaveLength(2);
+		}
 	});
 });
 

@@ -1,0 +1,310 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (vX.Y.Z); defaults to git ref on tag runs
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Version & Workspace
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate release tag and version parity
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}".Trim()
+          if (-not $tag) {
+            if ("${{ github.ref_type }}" -eq "tag") {
+              $tag = "${{ github.ref_name }}"
+            } else {
+              throw "Provide a release tag (e.g. v0.1.0) when dispatching manually from a branch."
+            }
+          }
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Release tag '$tag' must match v<major>.<minor>.<patch>[-prerelease]."
+          }
+          $version = $Matches[1]
+          $coreVersion = ($version -split '-', 2)[0]
+
+          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not read workspace.package.version from Cargo.toml."
+          }
+          $cargoVersion = $Matches[1]
+
+          foreach ($pair in @(
+            @{ file = "package.json"; actual = $pkgVersion },
+            @{ file = "src-tauri/tauri.conf.json"; actual = $tauriVersion },
+            @{ file = "Cargo.toml"; actual = $cargoVersion }
+          )) {
+            $allowed = if ($pair.file -eq "src-tauri/tauri.conf.json") { @($version, $coreVersion) } else { @($version) }
+            if ($allowed -notcontains $pair.actual) {
+              throw "$($pair.file) version '$($pair.actual)' does not match tag '$tag' ($version)."
+            }
+          }
+
+          $isPrerelease = if ($version -match '-') { "true" } else { "false" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Install Node Dependencies
+        run: npm ci
+
+      - name: Build Sidecar Binary
+        run: npm run sidecar
+
+      - name: Build Frontend
+        run: npm run build
+
+      - name: Check Rust Formatting
+        run: cargo fmt --all --check
+
+      - name: Run Cargo Tests
+        run: cargo test --workspace
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  build-windows:
+    name: Build Windows (x86_64-windows)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Install Node Dependencies
+        run: npm ci
+
+      - name: Build Release Sidecar
+        run: node scripts/build-sidecar.mjs --release
+
+      - name: Build Tauri Bundles
+        run: npx tauri build --target x86_64-pc-windows-msvc
+
+      - name: Package & Hash Windows Installers
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $stage = "release-assets"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $msi = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $exe = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+          if (-not $msi -or -not $exe) {
+            throw "Expected both .msi and NSIS -setup.exe installers after tauri build."
+          }
+
+          $msiOut = "crown-os-imager-$env:VERSION-x86_64-windows.msi"
+          $exeOut = "crown-os-imager-$env:VERSION-x86_64-windows-setup.exe"
+
+          Copy-Item $msi.FullName (Join-Path $stage $msiOut)
+          Copy-Item $exe.FullName (Join-Path $stage $exeOut)
+
+          $sums = @()
+          foreach ($file in @($exeOut, $msiOut)) {
+            $fullPath = Join-Path $stage $file
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $fullPath).Hash.ToLowerInvariant()
+            "$hash  $file`n" | Out-File -FilePath "$fullPath.sha256" -Encoding ascii -NoNewline
+            $sums += "$hash  $file"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path $stage) "SHA256SUMS"), $sums, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crown-os-imager-x86_64-windows
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows Release Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crown-os-imager-x86_64-windows
+          path: dist-release
+
+      - name: Verify SHA-256 Checksums
+        working-directory: dist-release
+        run: sha256sum -c SHA256SUMS
+
+      - name: Build Release Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          changelog_section=$(awk -v ver="$VERSION" '
+            BEGIN { in_sec = 0 }
+            /^## \[/ {
+              if (in_sec) exit
+              if (index($0, "## [" ver "]") == 1) { in_sec = 1; next }
+            }
+            in_sec { print }
+          ' CHANGELOG.md | sed -e '/./,$!d')
+
+          if [ -n "$changelog_section" ]; then
+            printf '%s\n\n' "$changelog_section" > "$notes_file"
+          else
+            touch "$notes_file"
+          fi
+
+          {
+            echo "### Windows Checksums (\`SHA-256\`)"
+            echo '```text'
+            cat dist-release/SHA256SUMS
+            echo '```'
+          } >> "$notes_file"
+
+          generated=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$TAG" --jq '.body' 2>/dev/null || true)
+          if [ -n "$generated" ]; then
+            printf '\n%s\n' "$generated" >> "$notes_file"
+          fi
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag="--prerelease"
+          else
+            prerelease_flag=""
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release upload "$TAG" dist-release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist-release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Crown OS Imager $TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              $prerelease_flag
+          fi
+
+  notify-control-plane:
+    name: Sync Imager Control Plane
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      WEBHOOK_TOKEN: ${{ secrets.IMAGER_WEBHOOK_TOKEN }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+      API_BASE: https://crownos-imager-api.sixthminds.com
+    steps:
+      - name: Download Windows Release Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crown-os-imager-x86_64-windows
+          path: dist-release
+
+      - name: Publish latest installer metadata & app version
+        run: |
+          if [ -z "$WEBHOOK_TOKEN" ]; then
+            echo "::notice::IMAGER_WEBHOOK_TOKEN is not set; skipped updating $API_BASE/installer/latest.json."
+            exit 0
+          fi
+
+          base_dl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          artifacts_json="[]"
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            sha="${line%% *}"
+            file="${line##* }"
+            format="exe"
+            case "$file" in
+              *.msi) format="msi" ;;
+            esac
+            size=$(stat -c%s "dist-release/$file")
+            artifacts_json=$(echo "$artifacts_json" | jq \
+              --arg file "$file" \
+              --arg format "$format" \
+              --arg url "$base_dl/$file" \
+              --arg sha "$sha" \
+              --arg shaUrl "$base_dl/$file.sha256" \
+              --argjson size "$size" \
+              '. + [{platform: "windows", arch: "x86_64", format: $format, fileName: $file, url: $url, sha256: $sha, sha256Url: $shaUrl, sizeBytes: $size}]')
+          done < dist-release/SHA256SUMS
+
+          payload=$(jq -n \
+            --arg tag "$TAG" \
+            --arg ver "$VERSION" \
+            --arg releaseUrl "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+            --argjson prerelease "$PRERELEASE" \
+            --argjson artifacts "$artifacts_json" \
+            '{tag: $tag, version: $ver, prerelease: $prerelease, releaseUrl: $releaseUrl, syncLauncher: true, artifacts: $artifacts}')
+
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+            -X POST "$API_BASE/api/webhook/installer" \
+            -H "Authorization: Bearer $WEBHOOK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$payload"

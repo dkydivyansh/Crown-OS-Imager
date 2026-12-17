@@ -297,6 +297,18 @@ export const ADMIN_HTML = `<!doctype html>
           </div>
           <button type="button" id="saveLauncherBtn" class="primary">Save &amp; Publish Settings</button>
         </div>
+        <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.08); width: 100%;" />
+        <div class="row">
+          <div>
+            <h2>Latest Installer API (<span class="mono">/installer/latest.json</span>)</h2>
+            <div class="muted">Public URI and SHA-256 signature endpoint synced from GitHub releases or CI.</div>
+          </div>
+          <div class="row">
+            <a href="/installer/latest.json" target="_blank" rel="noopener"><button type="button">View JSON</button></a>
+            <button type="button" id="syncInstallerBtn">Sync Installer from GitHub</button>
+          </div>
+        </div>
+        <div id="installerSummary" class="stack muted"></div>
       </section>
 
       <section id="tab-tokens" class="stack hidden" style="gap: 16px;">
@@ -821,6 +833,28 @@ export const ADMIN_HTML = `<!doctype html>
       $("setNoticeMsg").value = l.notice.message || "";
       $("setNoticeEnabled").checked = Boolean(l.notice.enabled);
       $("setNoticeDismiss").checked = Boolean(l.notice.dismissible);
+      renderInstallerSummary();
+    }
+
+    function renderInstallerSummary() {
+      const wrap = $("installerSummary");
+      const inst = state.installer;
+      if (!inst) {
+        wrap.innerHTML = '<div class="muted">No installer synced yet. Click "Sync Installer from GitHub" or trigger a release.</div>';
+        return;
+      }
+      const rows = (inst.artifacts || []).map((a) =>
+        '<div class="card row" style="padding:12px 14px;">' +
+          '<div style="min-width:0; flex:1;">' +
+            '<div><strong>' + esc(a.fileName) + '</strong> <span class="badge">' + esc(a.platform + '/' + a.arch + '/' + a.format) + '</span></div>' +
+            '<div class="mono muted" style="margin-top:4px; word-break:break-all;">URL: ' + esc(a.url) + '</div>' +
+            '<div class="mono muted">SHA-256: ' + esc(a.sha256 || "missing") + '</div>' +
+          '</div>' +
+        '</div>'
+      ).join("");
+      wrap.innerHTML =
+        '<div class="mono muted">Tag: ' + esc(inst.tag) + ' · Primary URI: ' + esc(inst.installerUrl || "none") + ' · SHA-256: ' + esc(inst.sha256 || "none") + '</div>' +
+        rows;
     }
 
     function renderTokens() {
@@ -1155,6 +1189,20 @@ export const ADMIN_HTML = `<!doctype html>
     };
 
     $("refreshManifestBtn").onclick = loadManifestPreview;
+
+    $("syncInstallerBtn").onclick = async () => {
+      $("syncInstallerBtn").disabled = true;
+      $("syncInstallerBtn").textContent = "Syncing...";
+      try {
+        const res = await api("/api/admin/sync-installer", { method: "POST" });
+        await loadState();
+        showToast("Synced installer " + (res.installer?.tag || ""));
+      } catch (e) { showToast(e.message); }
+      finally {
+        $("syncInstallerBtn").disabled = false;
+        $("syncInstallerBtn").textContent = "Sync Installer from GitHub";
+      }
+    };
 
     boot();
   </script>

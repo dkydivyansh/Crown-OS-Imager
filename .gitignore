@@ -16,3 +16,4 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 AGENTS.md
+skills-lock.json
